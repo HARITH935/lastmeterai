@@ -13,6 +13,7 @@ from flask_jwt_extended import jwt_required, get_jwt_identity
 from app.extensions import db, limiter
 from app.models import User
 from app.rag import service
+from app.rag.rewrite import clean_history
 
 bp = Blueprint("rag", __name__, url_prefix="/api/rag")
 
@@ -35,11 +36,13 @@ def query():
     Ask a natural-language question grounded in SOP docs / decision history.
 
     Request body (JSON):
-        query : str — the question (required)
+        query   : str  — the question (required)
+        history : list[{role, text}] — earlier turns, oldest first (optional);
+                  lets a follow-up like "what about Adyar?" be understood
 
     Response body:
         answer          : str  — grounded, cited answer (or explicit refusal)
-        route           : str  — policy_lookup | historical_lookup | live_decision_explanation
+        route           : str  — policy_lookup | historical_lookup | live_decision_explanation | analytics
         filters_applied : dict — structured filters extracted from the query
         sources         : list[{citation, description}] — cited sources
         tokens_used     : int | None
@@ -50,5 +53,5 @@ def query():
         return _err("VALIDATION_ERROR", "Field 'query' is required and must not be empty.", 400)
 
     user = _current_user()
-    result = service.answer_query(user, question)
+    result = service.answer_query(user, question, clean_history(body.get("history")))
     return jsonify(result), 200

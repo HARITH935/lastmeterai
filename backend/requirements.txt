@@ -36,16 +36,19 @@ Flask-Limiter==3.12
 # Validation (used in backend/app/schemas/ and routes/orders.py)
 marshmallow==3.23.2
 
-# RAG (retrieval-augmented Q&A — app/rag/). Production embeds through the
-# Gemini API (google-generativeai, above) and stores vectors in plain numpy, so
-# none of the packages below are imported on Render. They back the optional
-# RAG_EMBEDDING_PROVIDER=local mode and the cross-encoder reranker only.
-# chromadb and the rest of LangChain were dropped: ~55MB of import overhead to
-# hold a few hundred vectors, which is what ran the 512MB instance out of memory.
-langchain-huggingface==1.2.2
-# Pinned <5: 5.x eagerly imports its full surface (training, ONNX export,
-# sparse encoders) on load, which is much slower to import than needed here.
-sentence-transformers==3.0.1
+# RAG (retrieval-augmented Q&A — app/rag/). Everything here has to fit beside the
+# ML models in 512MB, so:
+#  - chromadb-client is the HTTP-only build. The full chromadb package is only
+#    needed to run a local server — both install the same `chromadb` module, so
+#    never put the two in one environment.
+#  - sentence-transformers must NOT be added here. langchain-text-splitters imports
+#    it whenever it is installed, which loads torch (~365MB) and OOMs the instance.
+#    It lives in requirements-dev.txt for the local embedding/reranking modes.
+langchain-core==1.5.5
+langchain-text-splitters==1.1.2
+langsmith==0.11.0
+chromadb-client==1.5.9
+rank-bm25==0.2.2
 # Pinned <6: newer transitive pulls bring protobuf 6.x, which breaks
 # google-generativeai and mlflow-skinny (both require protobuf<6).
 protobuf==5.29.6

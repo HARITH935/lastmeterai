@@ -157,6 +157,24 @@ _CONTEXT_FETCHERS = {
 
 # ── Main handler ───────────────────────────────────────────────────────────────
 
+def _recent_turns(user, session_id: str, before_id: int) -> list[dict]:
+    """The last few messages of this user's session, oldest first."""
+    from app.rag.rewrite import MAX_TURNS, clean_history
+
+    rows = (
+        ChatHistory.query
+        .filter(
+            ChatHistory.user_id == user.id,
+            ChatHistory.session_id == session_id,
+            ChatHistory.id < before_id,
+        )
+        .order_by(ChatHistory.id.desc())
+        .limit(MAX_TURNS)
+        .all()
+    )
+    return clean_history([{"role": r.role.value, "text": r.message} for r in reversed(rows)])
+
+
 def handle_chat_message(user, message_text: str, session_id: str | None = None) -> dict:
     """
     Process one chat message.
@@ -227,7 +245,7 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
     user_role = "manager" if user.is_manager else "agent"
     if effective_intent == ChatIntent.GENERAL:
         from app.rag.service import answer_query
-        rag_result = answer_query(user, message_text)
+        rag_result = answer_query(user, message_text, _recent_turns(user, session_id, user_row.id))
         reply = rag_result["answer"]
         gemini_tokens = rag_result["tokens_used"]
         context_data = {

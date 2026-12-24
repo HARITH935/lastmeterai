@@ -107,7 +107,7 @@ def create_app(config_name: str | None = None) -> Flask:
     # load, and a warmup call would just spend quota on every boot.
     _warms_a_local_model = (
         app.config.get("RAG_EMBEDDING_PROVIDER", "gemini").lower() == "local"
-        or app.config.get("RAG_RERANK_ENABLED")
+        or (app.config.get("RAG_RERANK_ENABLED") and not app.config.get("COHERE_API_KEY"))
     )
     if app.config.get("RAG_WARM_ON_BOOT") and _warms_a_local_model and not app.config.get("TESTING"):
         # With the debug reloader the parent process would load a second copy.
@@ -118,7 +118,7 @@ def create_app(config_name: str | None = None) -> Flask:
                     if app.config.get("RAG_EMBEDDING_PROVIDER", "gemini").lower() == "local":
                         from app.rag.vectorstore import get_embeddings
                         get_embeddings().embed_query("warmup")
-                    if app.config.get("RAG_RERANK_ENABLED"):
+                    if app.config.get("RAG_RERANK_ENABLED") and not app.config.get("COHERE_API_KEY"):
                         from app.rag.reranker import _get_model
                         _get_model().predict([("warmup", "warmup")])
                     app.logger.info("RAG models warm.")

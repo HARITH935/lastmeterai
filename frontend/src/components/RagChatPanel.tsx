@@ -13,6 +13,7 @@ const ROUTE_LABEL: Record<string, string> = {
   policy_lookup: 'Policy',
   historical_lookup: 'History',
   live_decision_explanation: 'Live decision',
+  analytics: 'Live numbers',
 }
 
 const SUGGESTIONS = [
@@ -57,11 +58,12 @@ export function RagChatPanel({ accessToken }: { accessToken: string }) {
   const ask = async (question: string) => {
     const q = question.trim()
     if (!q || loading) return
+    const history = messages.slice(-4).map(({ role, text }) => ({ role, text }))
     setMessages(m => [...m, { role: 'user', text: q }])
     setInput('')
     setLoading(true)
     try {
-      const res = await sendRagQuery(accessToken, q)
+      const res = await sendRagQuery(accessToken, q, history)
       setMessages(m => [...m, { role: 'assistant', text: res.answer, route: res.route, sources: res.sources }])
     } catch {
       setMessages(m => [...m, { role: 'assistant', text: 'Something went wrong reaching the assistant. Please try again.' }])

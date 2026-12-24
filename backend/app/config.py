@@ -36,13 +36,34 @@ class Config:
     ML_MODELS_DIR = os.environ.get("ML_MODELS_DIR", "../ml/models")
     GONOGO_THRESHOLD = float(os.environ.get("GONOGO_THRESHOLD", "0.5"))
 
-    # RAG (retrieval-augmented Q&A — app/rag/). Embeddings + reranking run
-    # locally via sentence-transformers — no API key required for retrieval.
-    # Generation reuses GEMINI_API_KEY above. Render's web service has no
-    # persistent disk, so RAG_CHROMA_DIR is rebuilt lazily on first query
-    # each time the instance restarts rather than assumed to survive deploys.
+    # RAG (retrieval-augmented Q&A — app/rag/). See docs/rag.md for the flow.
+    # Generation reuses GEMINI_API_KEY above.
     RAG_SOP_DIR = os.environ.get("RAG_SOP_DIR", "../ml/rag/docs")
     RAG_CHROMA_DIR = os.environ.get("RAG_CHROMA_DIR", "../ml/rag/chroma")
+    # Where vectors live:
+    #   "numpy"        in-process matrix mirrored to RAG_CHROMA_DIR (default)
+    #   "chroma"       a Chroma server at CHROMA_HOST:CHROMA_PORT
+    #   "chroma_cloud" hosted Chroma — needs the three CHROMA_* values below
+    RAG_VECTOR_BACKEND = os.environ.get("RAG_VECTOR_BACKEND", "numpy").lower()
+    CHROMA_HOST = os.environ.get("CHROMA_HOST", "localhost")
+    CHROMA_PORT = int(os.environ.get("CHROMA_PORT", "8000"))
+    CHROMA_API_KEY = os.environ.get("CHROMA_API_KEY") or None
+    CHROMA_TENANT = os.environ.get("CHROMA_TENANT") or None
+    CHROMA_DATABASE = os.environ.get("CHROMA_DATABASE") or None
+    # Prepended to collection names. Give each environment its own: syncing
+    # deletes vectors whose decision isn't in *this* database, so a laptop
+    # sharing production's prefix would empty production's index.
+    RAG_CHROMA_PREFIX = os.environ.get("RAG_CHROMA_PREFIX", "lastmeter-dev")
+    # Blank uses the per-model default measured in app/rag/search.py.
+    RAG_MIN_SIMILARITY = os.environ.get("RAG_MIN_SIMILARITY") or None
+    # Hosted reranking; skipped when unset.
+    COHERE_API_KEY = os.environ.get("COHERE_API_KEY") or None
+    COHERE_RERANK_MODEL = os.environ.get("COHERE_RERANK_MODEL", "rerank-v3.5")
+    # Tracing sends questions and retrieved records (names and phone numbers
+    # masked) to LangSmith, so it needs both the switch and a key.
+    LANGSMITH_TRACING = os.environ.get("LANGSMITH_TRACING", "false").lower() == "true"
+    LANGSMITH_API_KEY = os.environ.get("LANGSMITH_API_KEY") or None
+    LANGSMITH_PROJECT = os.environ.get("LANGSMITH_PROJECT", "lastmeter-rag")
     # "gemini" keeps the process small enough for a 512MB instance: the local
     # backend pulls in ~365MB of torch runtime, which alone exceeds what's left
     # after the app and its ML models. "local" runs on-device instead — no API
