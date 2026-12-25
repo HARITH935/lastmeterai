@@ -150,7 +150,9 @@ def build_live_decision_context(filters: dict, user=None) -> tuple[list[str], li
         f"(risk_score={decision.risk_score}, {decision.risk_level.value} risk, "
         f"success_probability={round(decision.success_probability, 2)}). "
         f"SHAP factor breakdown (signed % contribution toward NO-GO): {factors_text}. "
-        f"Decided {decision.created_at.date().isoformat()}."
+        f"Decided {decision.created_at.date().isoformat()}. "
+        f"Order status now: {order.status.value.replace('_', ' ')}"
+        f"{f' ({order.failure_reason})' if order.failure_reason else ''}."
     )
 
     return [block], [{

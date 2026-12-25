@@ -42,7 +42,7 @@ def query():
 
     Response body:
         answer          : str  — grounded, cited answer (or explicit refusal)
-        route           : str  — policy_lookup | historical_lookup | live_decision_explanation | analytics
+        route           : str  — policy_lookup | historical_lookup | live_decision_explanation | analytics | live_records
         filters_applied : dict — structured filters extracted from the query
         sources         : list[{citation, description}] — cited sources
         tokens_used     : int | None

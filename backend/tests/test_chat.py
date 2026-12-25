@@ -130,8 +130,8 @@ def run():
 
         # ── 4. order_status — agent sees only own area ─────────────────────────
         print("\n── 4. order_status (agent scoping) ──")
-        # "Where is order #124?" → order_status conf=0.676, comfortably above 0.40 threshold
-        r = post_msg(adyar_token, "Where is order #124?", SESSION)
+        # Names no order, status or area, so it isn't a record lookup (see 5b).
+        r = post_msg(adyar_token, "order status update", SESSION)
         check("order_status agent → 200", r.status_code == 200, r.data[:200])
         d = r.get_json() or {}
         check("intent == order_status", d.get("intent") == "order_status",
@@ -150,7 +150,7 @@ def run():
 
         # ── 5. order_status — manager sees all areas ───────────────────────────
         print("\n── 5. order_status (manager scoping) ──")
-        r = post_msg(mgr_token, "Show me the status of recent orders", SESSION)
+        r = post_msg(mgr_token, "order status update", SESSION)
         check("order_status manager → 200", r.status_code == 200, r.data[:200])
         d = r.get_json() or {}
         check("intent == order_status", d.get("intent") == "order_status",
@@ -158,6 +158,18 @@ def run():
         ctx = d.get("context_data") or {}
         check("scope is all_areas", ctx.get("scope") == "all_areas",
               f"got {ctx.get('scope')!r}")
+
+        # ── 5b. a specific order is looked up, within the asker's area ─────────
+        print("\n── 5b. order lookup ──")
+        r = post_msg(mgr_token, "Where is order #7?", SESSION)
+        d = r.get_json() or {}
+        check("manager order lookup uses live records",
+              (d.get("context_data") or {}).get("rag_route") == "live_records", f"got {d.get('context_data')}")
+        check("manager sees LM-0007", (d.get("reply") or "").startswith("Order LM-0007:"), f"got {d.get('reply')!r}")
+        r = post_msg(adyar_token, "Where is order #7?", SESSION)  # T Nagar's
+        d = r.get_json() or {}
+        check("agent cannot see another area's order",
+              "couldn't find order LM-0007 in your area" in (d.get("reply") or ""), f"got {d.get('reply')!r}")
 
         # ── 6. postpone_query ──────────────────────────────────────────────────
         print("\n── 6. postpone_query ──")

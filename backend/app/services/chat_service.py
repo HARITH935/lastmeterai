@@ -161,13 +161,14 @@ _CONTEXT_FETCHERS = {
 _KEEPS_OWN_REPLY = (ChatIntent.EARNINGS_QUERY, ChatIntent.WEATHER_QUERY)
 
 
-def _is_numbers_question(message_text: str) -> bool:
-    """Counts and rankings go to RAG's SQL queries whatever the intent, so this
-    chat and the dashboard assistant never give two answers to one question."""
-    from app.rag import analytics
+def _is_database_question(user, message_text: str) -> bool:
+    """Counts, rankings and record lookups go to RAG's fixed queries whatever
+    the intent, so this chat and the dashboard assistant never give two answers
+    to one question."""
     from app.rag.router import extract_filters
+    from app.rag.service import database_query
 
-    return analytics.parse(message_text, extract_filters(message_text)) is not None
+    return database_query(message_text, extract_filters(message_text), user)[0] is not None
 
 
 def _recent_turns(user, session_id: str, before_id: int) -> list[dict]:
@@ -231,7 +232,7 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
         effective_intent = raw_intent
         threshold_applied = False
 
-    if effective_intent not in _KEEPS_OWN_REPLY and _is_numbers_question(message_text):
+    if effective_intent not in _KEEPS_OWN_REPLY and _is_database_question(user, message_text):
         effective_intent = ChatIntent.GENERAL
 
     # 2. Persist user message

@@ -112,6 +112,9 @@ def _extract_date_range(query: str) -> tuple[str, str] | None:
 
     if "today" in q_lower:
         return today.isoformat(), today.isoformat()
+    if "tomorrow" in q_lower:
+        d = today + timedelta(days=1)
+        return d.isoformat(), d.isoformat()
     if "yesterday" in q_lower:
         d = today - timedelta(days=1)
         return d.isoformat(), d.isoformat()
@@ -214,6 +217,29 @@ def resolve_agent(query: str, filters: dict) -> dict:
         filters["agent_ids"] = []
         filters["agent_label"] = f"agent {filters['agent_name']}"
     return filters
+
+
+def resolve_customer(query: str, filters: dict, user=None) -> dict:
+    """Add `customer` when the question names one the asker may see. A first
+    name alone counts only after the word "customer", so an agent who shares
+    it isn't mistaken for one."""
+    from app.extensions import db
+    from app.models import Order
+    from app.rag.retrievers import area_scope
+
+    q = db.session.query(Order.customer_name).distinct()
+    if area_scope(user):
+        q = q.filter(Order.area == area_scope(user))
+    names = sorted((n for (n,) in q if n and len(n) > 2), key=len, reverse=True)
+
+    def named(pattern: str) -> bool:
+        return re.search(pattern, query, re.IGNORECASE) is not None
+
+    # A one-word name ("hospital") is an ordinary word too, so it needs the same cue.
+    found = [n for n in names if " " in n and named(rf"\b{re.escape(n)}\b")] or [
+        n for n in names if named(rf"\bcustomer\s+(?:named\s+)?{re.escape(n.split()[0])}\b")
+    ]
+    return {**filters, "customer": found[0]} if found else filters
 
 
 def _marker_scores(q_lower: str) -> tuple[int, int, int]:

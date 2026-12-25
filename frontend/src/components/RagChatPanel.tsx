@@ -14,6 +14,7 @@ const ROUTE_LABEL: Record<string, string> = {
   historical_lookup: 'History',
   live_decision_explanation: 'Live decision',
   analytics: 'Live numbers',
+  live_records: 'Live records',
 }
 
 const SUGGESTIONS = [

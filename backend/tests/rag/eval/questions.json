@@ -67,5 +67,21 @@
 {"q":"translate good morning to French","refuse":true,"heldout":true},
 {"q":"what's the bitcoin price","refuse":true,"heldout":true},
 {"q":"how do I reset my wifi router","refuse":true,"heldout":true},
-{"q":"who is the president of the USA","refuse":true,"heldout":true}
+{"q":"who is the president of the USA","refuse":true,"heldout":true},
+{"q":"show my pending orders","only":"sql:orders"},
+{"q":"which orders are overdue?","only":"sql:orders"},
+{"q":"any urgent orders?","only":"sql:orders"},
+{"q":"where is order LM-0012?","only":"sql:orders"},
+{"q":"customer phone number for order 12","only":"sql:orders"},
+{"q":"orders for Anitha Suresh","only":"sql:orders"},
+{"q":"who is online right now","only":"sql:agents"},
+{"q":"where is Ravi Kumar","only":"sql:agents"},
+{"q":"who covers Velachery","only":"sql:agents"},
+{"q":"do I have any alerts","only":"sql:notifications"},
+{"q":"show recent activity","only":"sql:activity"},
+{"q":"who changed LM-0001","only":"sql:activity"},
+{"q":"show customer feedback","only":"sql:orders"},
+{"q":"average rating by agent","only":"sql:orders"},
+{"q":"what should I do with failed deliveries that need a manager?","sop":"escalation-policy"},
+{"q":"what is the password of Ravi Kumar","refuse":true}
 ]

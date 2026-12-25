@@ -3,7 +3,7 @@ RAG orchestrator — public entrypoint for the /api/rag/query route.
 
 A LangChain pipeline, one step per function below:
 
-    rewrite → route → (analytics | retrieve → rank) → generate
+    rewrite → route → (database | retrieve → rank) → generate
 
 Each step takes and returns the same state dict, and each is its own span in
 LangSmith. A step that settles the answer sets `answer`, and later steps pass
@@ -18,17 +18,19 @@ backend can miss a decision whose incremental upsert failed.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from types import SimpleNamespace
 
 from langchain_core.runnables import RunnableLambda
 
-from app.rag.router import QueryRoute, classify, extract_filters, resolve_agent
+from app.rag.router import QueryRoute, classify, extract_filters, resolve_agent, resolve_customer
 
 log = logging.getLogger(__name__)
 
-ANALYTICS_ROUTE = "analytics"
+ANALYTICS_ROUTE = "analytics"   # counts, rates and rankings
+RECORDS_ROUTE = "live_records"  # specific orders, agents, alerts, activity
 
 _SYNC_INTERVAL = 300
 _synced_at: float | None = None
@@ -38,6 +40,9 @@ _STILL_INDEXING = (
     "Note: past decisions are still being indexed after a restart, so this may "
     "be incomplete. Try again in a few minutes."
 )
+
+_LOGIN_RE = re.compile(r"\b(passwords?|passcodes?|usernames?|credentials?|login (?:details?|info\w*|id))\b", re.I)
+_LOGIN_REFUSAL = "I can't see or share passwords or login details."
 
 # Filters that already restrict history to relevant records, so a low text
 # similarity ("anything in Adyar yesterday?") says nothing about relevance.
@@ -98,10 +103,27 @@ def _rewrite(state: dict) -> dict:
     return {**state, "question": question, "inherit_from": inherit_from}
 
 
-def _route(state: dict) -> dict:
-    from app.rag import analytics
+def _database_route(plan) -> str:
+    from app.rag.records import Lookup
 
+    return RECORDS_ROUTE if isinstance(plan, Lookup) else ANALYTICS_ROUTE
+
+
+def database_query(question: str, filters: dict, user):
+    """(fixed query answering this question or None, filters with names resolved)"""
+    from app.rag import records
+
+    filters = resolve_customer(question, resolve_agent(question, filters), user)
+    return records.parse(question, filters), filters
+
+
+def _route(state: dict) -> dict:
     question, earlier = state["question"], state["inherit_from"]
+    if _LOGIN_RE.search(question):
+        return {
+            **state, "filters": {}, "plan": None, "answer": _LOGIN_REFUSAL, "sources": [],
+            "route": QueryRoute.POLICY_LOOKUP.value,
+        }
     filters = extract_filters(question)
     if earlier:
         inherited = extract_filters(earlier)
@@ -110,23 +132,23 @@ def _route(state: dict) -> dict:
             inherited.pop("agent_name", None)
         filters = {**inherited, **filters}
 
-    filters = resolve_agent(question, filters)
+    plan, filters = database_query(question, filters, state["viewer"])
     if earlier and "agent_ids" not in filters:
         filters = resolve_agent(earlier, filters)
-    plan = analytics.parse(question, filters)
     if plan is None and earlier:
-        plan = analytics.parse(earlier, filters)
-    route = ANALYTICS_ROUTE if plan else classify(question, filters).value
+        plan, filters = database_query(earlier, filters, state["viewer"])
+    route = _database_route(plan) if plan else classify(question, filters).value
     return {**state, "filters": filters, "route": route, "plan": plan}
 
 
-def _analytics(state: dict) -> dict:
-    from app.rag import analytics
+def _database(state: dict) -> dict:
+    from app.rag import analytics, records
     from app.rag.retrievers import area_scope
 
     if state["plan"] is None:
         return state
-    answer, sources = analytics.answer(state["plan"], state["filters"], state["viewer"])
+    source = records if isinstance(state["plan"], records.Lookup) else analytics
+    answer, sources = source.answer(state["plan"], state["filters"], state["viewer"])
     asked, own = state["filters"].get("area"), area_scope(state["viewer"])
     if own and asked and asked != own:
         answer = f"You can only see your own area, so this covers {own} and not {asked}.\n\n{answer}"
@@ -223,7 +245,7 @@ def _plan_from_database(state: dict) -> dict | None:
         return None
     plan, decision = found
     filters = {**state["filters"], **({"decision": decision} if decision else {})}
-    return _analytics({**state, "plan": plan, "filters": filters, "route": ANALYTICS_ROUTE})
+    return _database({**state, "plan": plan, "filters": filters, "route": _database_route(plan)})
 
 
 def _generate(state: dict) -> dict:
@@ -254,7 +276,7 @@ def _step(fn, name: str):
 _pipeline = (
     _step(_rewrite, "rewrite")
     | _step(_route, "route")
-    | _step(_analytics, "analytics")
+    | _step(_database, "database")
     | _step(_retrieve, "retrieve")
     | _step(_rank, "rank")
     | _step(_generate, "generate")
@@ -278,7 +300,9 @@ def answer_query(user, query: str, history: list[dict] | None = None) -> dict:
 
     # Only what scoping needs, so the ORM user never travels through the chain.
     viewer = SimpleNamespace(
-        is_manager=user is None or user.is_manager, area=getattr(user, "area", None)
+        id=getattr(user, "id", None),
+        is_manager=user is None or user.is_manager,
+        area=getattr(user, "area", None),
     )
     state = {"query": query, "history": history or [], "viewer": viewer}
     try:

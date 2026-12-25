@@ -53,11 +53,12 @@ def rewrite(query: str, history: list[dict]) -> tuple[str, str | None]:
         return query, None
 
     from app.rag.generation import cached_call
+    from app.rag.tracing import mask_contacts
     from app.services.gemini_service import _get_api_key
 
     api_key = _get_api_key()
     if api_key:
-        turns = "\n".join(f"{t['role']}: {t['text']}" for t in history)
+        turns = "\n".join(f"{t['role']}: {mask_contacts(t['text'])}" for t in history)
         prompt = (
             "Rewrite the last question so it makes sense without the conversation. "
             "Keep its meaning, and carry over any order number, area, agent, date or "

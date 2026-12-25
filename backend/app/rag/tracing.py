@@ -15,6 +15,8 @@ import time
 log = logging.getLogger(__name__)
 
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?91[\s-]?)?\d{5}[\s-]?\d{5}(?!\d)")
+# Addresses appear only in the record answers, always behind this label.
+_ADDRESS_RE = re.compile(r"(Address: )[^\n]+")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 _NAMES_TTL = 300
 
@@ -46,9 +48,14 @@ def _refresh_names() -> None:
     _names_loaded_at = time.monotonic()
 
 
+def mask_contacts(text: str) -> str:
+    text = _ADDRESS_RE.sub(r"\1[address]", text)
+    return _EMAIL_RE.sub("[email]", _PHONE_RE.sub("[phone]", text))
+
+
 def redact(value):
     if isinstance(value, str):
-        value = _EMAIL_RE.sub("[email]", _PHONE_RE.sub("[phone]", value))
+        value = mask_contacts(value)
         return _names_re.sub("[name]", value) if _names_re else value
     if isinstance(value, dict):
         return {k: redact(v) for k, v in value.items()}

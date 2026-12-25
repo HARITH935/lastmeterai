@@ -20,6 +20,10 @@ to RAG rather than a canned reply).
    dates and decision, and resolves agent names to ids.
 3. **Analytics** (`analytics.py`) — counts, rates and trends are answered by
    fixed SQL queries and a text template. No Gemini call, exact numbers.
+   **Records** (`records.py`) — lists and look-ups work the same way: orders
+   (by status, urgent, overdue, unassigned, area, agent, customer or date), one
+   order in full, agents, alerts, activity and customer feedback. Phone numbers
+   and addresses appear only here and are never sent to Gemini or LangSmith.
 4. **Retrieve** (`retrievers.py`, `search.py`) — a named order is answered from
    its own stored SHAP factors. Anything else searches *both* indexes, each with
    vectors and BM25 keywords merged by reciprocal rank fusion. Role scope, area,
@@ -75,6 +79,18 @@ the account isn't in the default US region (a 403 is the symptom). Agent and cus
 usernames, emails and phone numbers are masked first (`tracing.py`). Order
 numbers, areas and risk details are sent as they are.
 
+## Who sees what
+
+| Data | Manager | Agent |
+|---|---|---|
+| Orders, customers, feedback, decisions | all | own area |
+| Agents' location, phone, workload | all | own only |
+| Activity log | all | own actions, and changes to orders in their area |
+| Alerts | own | own |
+
+Never readable from chat: password hashes, usernames, other people's chats and
+model training metrics.
+
 ## Configuration that matters
 
 | Variable | Default | Why |
@@ -120,8 +136,8 @@ short, so a deploy doesn't strictly need this.
   Customer-unreachable scenarios, for example, aren't covered anywhere.
 - **`chat_service` routes only the `general` intent to RAG.** Every other
   intent keeps its existing structured reply.
-- **In `/chat`, counts and rankings go to RAG whatever the intent**, except
-  earnings and weather. Only the wording rules in `analytics.py` decide this, so
+- **In `/chat`, counts, rankings and look-ups go to RAG whatever the intent**, except
+  earnings and weather. Only the wording rules in `analytics.py` and `records.py` decide this, so
   a question only the planner would catch can still get another intent's reply.
 
 ## Evaluation
@@ -133,7 +149,7 @@ python3 -m tests.rag.eval.run_eval --gemini     # what production uses, ~2 min
 python3 -m tests.rag.eval.run_eval --langsmith  # also record as an experiment
 ```
 
-62 questions: policy, history, numbers, follow-ups, typos and unrelated ones that
+80 questions: policy, history, numbers, records, follow-ups, typos and unrelated ones that
 must be refused. It scores whether the right source was reached, not the wording
 of the answer, and uses no generation quota.
 

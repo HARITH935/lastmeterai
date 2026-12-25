@@ -14,7 +14,7 @@ export interface RagTurn {
 
 export interface RagQueryResponse {
   answer:          string
-  route:           'policy_lookup' | 'historical_lookup' | 'live_decision_explanation' | 'analytics'
+  route:           'policy_lookup' | 'historical_lookup' | 'live_decision_explanation' | 'analytics' | 'live_records'
   filters_applied: Record<string, string | number>
   sources:         RagSource[]
   tokens_used:     number | null

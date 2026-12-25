@@ -43,6 +43,7 @@ _POLICY_RE = re.compile(
     re.I,
 )
 _LOOKUP_RE = re.compile(r"\b(similar|why)\b", re.I)
+_RATING_RE = re.compile(r"\b(ratings?|rated|stars?)\b", re.I)
 
 # "Who is the best agent?", "which agents need to improve?" — a ranking with no
 # measure named, so delivery success is the measure.
@@ -87,12 +88,28 @@ class Plan:
     ascending: bool = False
 
 
+def is_policy_question(query: str) -> bool:
+    return bool(_POLICY_RE.search(query))
+
+
+def mentions_decisions(query: str) -> bool:
+    return bool(_DECISION_RE.search(query))
+
+
+def counts(query: str) -> bool:
+    return bool(_COUNT_RE.search(query))
+
+
+def named_status(query: str) -> str | None:
+    return next((s for s, rx in _STATUS_RES.items() if rx.search(query)), None)
+
+
 def parse(query: str, filters: dict) -> Plan | None:
     """The query this question maps to, or None if it isn't a numbers question."""
     if filters.get("order_number"):
         return None
 
-    status = next((s for s, rx in _STATUS_RES.items() if rx.search(query)), None)
+    status = named_status(query)
     performance = _PERFORMANCE_RE.search(query)
     if performance and not (status or _DECISION_RE.search(query) or _COUNT_RE.search(query)):
         by_area = (performance.group("who") or "").lower().startswith("area")
@@ -100,6 +117,10 @@ def parse(query: str, filters: dict) -> Plan | None:
 
     if _POLICY_RE.search(query) or _LOOKUP_RE.search(query):
         return None
+
+    if _RATING_RE.search(query) and re.search(r"\b(average|avg|overall)\b", query, re.I):
+        group = next((g for g, rx in _GROUPS.items() if rx.search(query)), None)
+        return Plan("avg_rating", "orders", group=group)
 
     if _FACTOR_RE.search(query) and _DECISION_RE.search(query):
         return Plan("factors", "decisions")
@@ -137,7 +158,7 @@ def parse(query: str, filters: dict) -> Plan | None:
 
 # ── queries ──────────────────────────────────────────────────────────────────
 
-def _in_scope(q, filters: dict, user, date_column):
+def in_scope(q, filters: dict, user, date_column):
     from app.models import Order
     from app.rag.retrievers import area_scope
 
@@ -146,6 +167,12 @@ def _in_scope(q, filters: dict, user, date_column):
         q = q.filter(Order.area == area)
     if "agent_ids" in filters:
         q = q.filter(Order.agent_id.in_(filters["agent_ids"]))
+    if filters.get("customer"):
+        q = q.filter(Order.customer_name == filters["customer"])
+    return within_dates(q, filters, date_column)
+
+
+def within_dates(q, filters: dict, date_column):
     if filters.get("date_from"):
         start = datetime.combine(datetime.fromisoformat(filters["date_from"]), time.min)
         q = q.filter(date_column >= start)
@@ -172,7 +199,7 @@ def _decision_rows(filters: dict, user) -> list:
     from app.extensions import db
     from app.models import Decision, Order, User
 
-    latest = _in_scope(
+    latest = in_scope(
         db.session.query(func.max(Decision.id)).join(Order, Decision.order_id == Order.id),
         filters, user, Decision.created_at,
     ).group_by(Decision.order_id)
@@ -192,7 +219,7 @@ def _order_rows(filters: dict, user) -> list:
     from app.extensions import db
     from app.models import Order, User
 
-    return _in_scope(
+    return in_scope(
         db.session.query(
             Order.status, Order.failure_reason, Order.payment_amount, Order.rating,
             Order.created_at, Order.area, User.name.label("agent"), *_order_columns(),
@@ -208,7 +235,7 @@ def _plural(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
-def _scope_text(filters: dict, user) -> str:
+def scope_text(filters: dict, user) -> str:
     from app.rag.retrievers import area_scope
 
     parts = []
@@ -217,10 +244,16 @@ def _scope_text(filters: dict, user) -> str:
         parts.append(f"in {area}")
     if filters.get("agent_label"):
         parts.append(f"for {filters['agent_label']}")
+    if filters.get("customer"):
+        parts.append(f"for customer {filters['customer']}")
+    return "".join(f" {p}" for p in parts) + dates_text(filters)
+
+
+def dates_text(filters: dict) -> str:
     start, end = filters.get("date_from"), filters.get("date_to")
-    if start:
-        parts.append(f"on {start}" if start == end else f"from {start} to {end}")
-    return (" " + " ".join(parts)) if parts else ""
+    if not start:
+        return ""
+    return f" on {start}" if start == end else f" from {start} to {end}"
 
 
 def _measure(plan: Plan, rows: list, is_hit) -> tuple[float, str]:
@@ -241,7 +274,7 @@ def _measure(plan: Plan, rows: list, is_hit) -> tuple[float, str]:
 
 
 def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
-    scope = _scope_text(filters, user)
+    scope = scope_text(filters, user)
 
     if plan.subject == "decisions":
         rows = _decision_rows(filters, user)
