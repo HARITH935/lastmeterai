@@ -45,7 +45,8 @@ def tokenize(text: str) -> list[str]:
 
 def _keyword_index(store):
     """BM25 over the store's texts, rebuilt only after the store changes."""
-    from rank_bm25 import BM25Okapi
+    from app.lazy_import import load
+    BM25Okapi = load("rank_bm25").BM25Okapi
 
     cached = _keyword_indexes.get(store.name)
     if cached and cached[0] is store and cached[1] == store.version:

@@ -1029,7 +1029,8 @@ def get_daily_summary() -> dict:
 
     try:
         from app.config import Config
-        import google.generativeai as genai
+        from app.lazy_import import load
+        genai = load("google.generativeai")
         api_key = Config.GEMINI_API_KEY
         if api_key:
             genai.configure(api_key=api_key)

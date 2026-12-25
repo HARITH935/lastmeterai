@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 
 from langchain_core.documents import Document
@@ -34,6 +35,7 @@ _SYNC_BATCH = 40
 
 _embeddings = None
 _stores: dict[str, "VectorStore"] = {}
+_stores_lock = threading.Lock()
 
 
 def get_embeddings():
@@ -237,15 +239,17 @@ def get_vectorstore(collection_name: str):
     once and every write is visible to the next query immediately."""
     from app.config import Config
 
-    store = _stores.get(collection_name)
-    if store is None:
-        if Config.RAG_VECTOR_BACKEND == "numpy":
-            store = VectorStore(collection_name)
-        else:
-            from app.rag.chroma_store import ChromaStore
-            store = ChromaStore(collection_name, _embedding_signature())
-        _stores[collection_name] = store
-    return store
+    # A question and the background sync both open the stores after a restart.
+    with _stores_lock:
+        store = _stores.get(collection_name)
+        if store is None:
+            if Config.RAG_VECTOR_BACKEND == "numpy":
+                store = VectorStore(collection_name)
+            else:
+                from app.rag.chroma_store import ChromaStore
+                store = ChromaStore(collection_name, _embedding_signature())
+            _stores[collection_name] = store
+        return store
 
 
 def sync_collection(store, docs: list[Document], ids: list[str]) -> int:

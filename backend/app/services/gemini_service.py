@@ -47,7 +47,8 @@ def _call_gemini(prompt: str, api_key: str) -> tuple[str, int | None]:
     Single generate_content call. May raise on any SDK/network error.
     Callers are responsible for catching exceptions.
     """
-    import google.generativeai as genai
+    from app.lazy_import import load
+    genai = load("google.generativeai")
 
     # REST, not the default gRPC: production serves on a gunicorn eventlet
     # worker and run.py monkey-patches the stdlib, which gRPC's native C

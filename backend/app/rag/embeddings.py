@@ -85,7 +85,8 @@ class GeminiEmbeddings:
     def _embed(self, content, task_type: str, delays=_RETRY_DELAYS):
         import time
 
-        import google.generativeai as genai
+        from app.lazy_import import load
+        genai = load("google.generativeai")
 
         # REST, not the default gRPC: production runs a gunicorn eventlet
         # worker, and run.py monkey-patches the stdlib for green threads.

@@ -20,12 +20,11 @@ _client = None
 def _get_client():
     global _client
     if _client is None:
-        import chromadb
-        from chromadb.config import Settings
-
         from app.config import Config
+        from app.lazy_import import load
 
-        settings = Settings(anonymized_telemetry=False)
+        chromadb = load("chromadb")
+        settings = load("chromadb.config").Settings(anonymized_telemetry=False)
         if Config.CHROMA_HOST:
             _client = chromadb.HttpClient(
                 host=Config.CHROMA_HOST, port=Config.CHROMA_PORT, settings=settings

@@ -25,9 +25,9 @@ def _sop_dir() -> Path:
 def _split(text: str) -> list[str]:
     """Split at headings and paragraphs first, mid-sentence only as a last
     resort. Every current SOP fits in one chunk; this matters as they grow."""
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
+    from app.lazy_import import load
 
-    return RecursiveCharacterTextSplitter.from_language(
+    return load("langchain_text_splitters").RecursiveCharacterTextSplitter.from_language(
         "markdown", chunk_size=_CHUNK_SIZE, chunk_overlap=_CHUNK_OVERLAP
     ).split_text(text)
 
