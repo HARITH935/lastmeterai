@@ -101,6 +101,36 @@ def agent_user(app):
         return u
 
 
+@pytest.fixture()
+def sent_to_langsmith(app, monkeypatch):
+    """Turns tracing on with a stand-in for the HTTP session, below the client's
+    own masking. Call it for everything that would have left the process."""
+    import json
+    from langsmith import Client
+    from app.config import Config
+    from app.rag import tracing
+
+    sent = []
+
+    class Session:
+        def request(self, method, url, **kwargs):
+            sent.append(kwargs.get("data") or b"")
+            raise ConnectionError("not sending")
+        def mount(self, *a): pass
+        def close(self): pass
+
+    monkeypatch.setattr(Config, "LANGSMITH_TRACING", True)
+    monkeypatch.setattr(Config, "LANGSMITH_API_KEY", "key")
+    monkeypatch.setattr(tracing, "_names_re", None)
+    monkeypatch.setattr(tracing, "_client", Client(
+        api_key="key", session=Session(), auto_batch_tracing=False,
+        hide_inputs=tracing.redact, hide_outputs=tracing.redact,
+    ))
+    yield lambda: b"".join(d if isinstance(d, bytes) else json.dumps(d).encode() for d in sent).decode()
+    # Built from this test's rows; the next user of it should load its own.
+    monkeypatch.setattr(tracing, "_names_re", None)
+
+
 def _login(client, username, password):
     r = client.post("/api/auth/login", json={"username": username, "password": password})
     assert r.status_code == 200, r.data

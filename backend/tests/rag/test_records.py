@@ -4,7 +4,7 @@ import pytest
 
 from app.extensions import db
 from app.models import AuditLog, Notification, Order, User
-from app.rag import planner, tracing
+from app.rag import planner
 from app.rag.records import Lookup
 from app.rag.service import answer_query
 
@@ -50,6 +50,19 @@ def test_an_order_is_shown_in_full(ask, in_db):
     answer = ask("what is the status of LM-0004")["answer"]
     for fact in (order.customer_name, order.customer_phone, order.customer_address, order.failure_reason, order.agent.name):
         assert fact in answer
+
+
+def test_feedback_on_one_order(ask, in_db):
+    rated = Order.query.filter(Order.rating_comment.isnot(None)).first()
+    answer = ask(f"any feedback for {rated.order_number}?")["answer"]
+    assert f'{rated.rating} of 5, "{rated.rating_comment}"' in answer
+    before, rated.rating = rated.rating, None
+    db.session.commit()
+    try:
+        assert "Customer rating: none yet" in ask(f"feedback for {rated.order_number}")["answer"]
+    finally:
+        rated.rating = before
+        db.session.commit()
 
 
 def test_counting_urgent_orders_counts_only_those(ask, in_db):
@@ -135,29 +148,70 @@ def test_login_details_are_never_shown(ask, in_db, question):
         assert user.is_manager or user.username not in answer
 
 
-# ── contact details stay here ────────────────────────────────────────────────
+# ── personal details stay here ───────────────────────────────────────────────
 
-def test_phones_and_addresses_are_masked_in_traces(ask, in_db, monkeypatch):
-    monkeypatch.setattr(tracing, "_names_re", None)
-    tracing._refresh_names()
-    order = Order.query.filter_by(order_number="LM-0004").one()
-    for question in ("details of LM-0004", "phone number of Babu Krishnan"):
-        masked = tracing.redact(ask(question)["answer"])
-        assert "Main Road" not in masked and "98765" not in masked and order.customer_name not in masked
+_LINK = "https://lastmeter.example/track/98.Tq6SFh1xkxYOoOVEncV2"
 
 
-def test_a_follow_up_does_not_send_contacts_to_gemini(ask, monkeypatch):
+@pytest.fixture()
+def customer_alert(in_db, manager_user):
+    """What "notify the customer" stores: a first name, a login-free link and,
+    here, a detail in free text that no pattern would recognise."""
+    alert = Notification(
+        user_id=manager_user.id, category="DELIVERY_ALERT", title="SMS sent to customer",
+        message=f"Order LM-0002: Hi Babu, blue gate behind the temple. Track live: {_LINK}",
+    )
+    db.session.add(alert)
+    db.session.commit()
+    yield
+    db.session.delete(alert)
+    db.session.commit()
+
+
+def test_record_answers_never_reach_langsmith(ask, customer_alert, sent_to_langsmith):
+    """Regression: an alert's tracking link and first name were sent."""
+    alerts = ask("do I have any alerts")["answer"]
+    order = ask("details of LM-0004")["answer"]
+    assert _LINK in alerts and "blue gate" in alerts and "Main Road" in order
+    ask("and the pending ones?", history=[
+        {"role": "user", "text": "do I have any alerts"}, {"role": "assistant", "text": alerts},
+    ])
+    body = sent_to_langsmith()
+    assert "do I have any alerts" in body and "[withheld]" in body
+    for private in ("/track/", "Tq6SFh1xkxYOoOVEncV2", "Babu", "blue gate", "Main Road", "98765"):
+        assert private not in body, private
+
+
+def test_a_customers_first_name_is_masked_in_a_question(ask, sent_to_langsmith):
+    ask("orders for customer Babu")
+    assert "Babu" not in sent_to_langsmith() and "[name]" in sent_to_langsmith()
+
+
+@pytest.mark.parametrize("question", ["details of LM-0004", "do I have any alerts"])
+def test_a_follow_up_does_not_send_contacts_to_gemini(ask, customer_alert, monkeypatch, question):
     from app.rag import generation
     from app.services import gemini_service
 
     prompts = []
     monkeypatch.setattr(gemini_service, "_get_api_key", lambda: "key")
     monkeypatch.setattr(generation, "cached_call", lambda p, _: (prompts.append(p) or "details of LM-0004", 1))
-    details = ask("details of LM-0004")["answer"]
+    earlier = ask(question)["answer"]
     ask("what about it?", history=[
-        {"role": "user", "text": "details of LM-0004"}, {"role": "assistant", "text": details},
+        {"role": "user", "text": question}, {"role": "assistant", "text": earlier},
     ])
-    assert prompts and not [p for p in prompts if "Main Road" in p or "98765" in p]
+    assert prompts and question in prompts[0]
+    assert not [p for p in prompts if "Main Road" in p or "98765" in p or "/track/" in p]
+
+
+def test_contacts_in_a_failure_reason_do_not_reach_gemini(in_db, manager_user):
+    from app.rag.retrievers import build_live_decision_context
+
+    order = Order.query.filter_by(order_number="LM-0004").one()
+    before, order.failure_reason = order.failure_reason, "Not home, call wife on 98765 43210"
+    blocks, _ = build_live_decision_context({"order_number": "LM-0004"}, manager_user)
+    order.failure_reason = before
+    db.session.commit()
+    assert "Not home, call wife on [phone]" in blocks[0]
 
 
 # ── the planner ──────────────────────────────────────────────────────────────

@@ -119,6 +119,9 @@ class ProductionConfig(Config):
         # psycopg2 default (a few seconds) to establish the first connection.
         SQLALCHEMY_ENGINE_OPTIONS = {
             "pool_pre_ping": True,
+            # Database errors reach the logs and LangSmith; the values searched
+            # for (a customer's name) shouldn't go with them.
+            "hide_parameters": True,
             "connect_args": {"connect_timeout": 30},
         }
 

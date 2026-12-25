@@ -22,8 +22,9 @@ to RAG rather than a canned reply).
    fixed SQL queries and a text template. No Gemini call, exact numbers.
    **Records** (`records.py`) — lists and look-ups work the same way: orders
    (by status, urgent, overdue, unassigned, area, agent, customer or date), one
-   order in full, agents, alerts, activity and customer feedback. Phone numbers
-   and addresses appear only here and are never sent to Gemini or LangSmith.
+   order in full, agents, alerts, activity and customer feedback. These answers
+   are never sent to LangSmith. Gemini sees one only as context for a follow-up
+   question, with phone numbers, addresses, emails and links removed.
 4. **Retrieve** (`retrievers.py`, `search.py`) — a named order is answered from
    its own stored SHAP factors. Anything else searches *both* indexes, each with
    vectors and BM25 keywords merged by reciprocal rank fusion. Role scope, area,
@@ -76,8 +77,9 @@ that rely on them say they may be incomplete.
 
 `LANGSMITH_TRACING=true` plus `LANGSMITH_API_KEY`, and `LANGSMITH_ENDPOINT` if
 the account isn't in the default US region (a 403 is the symptom). Agent and customer names,
-usernames, emails and phone numbers are masked first (`tracing.py`). Order
-numbers, areas and risk details are sent as they are.
+usernames, emails, phone numbers and links are masked first (`tracing.py`), and
+record answers and earlier answers in the conversation are withheld entirely.
+Order numbers, areas and risk details are sent as they are.
 
 ## Who sees what
 

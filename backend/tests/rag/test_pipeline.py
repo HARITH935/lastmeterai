@@ -134,37 +134,17 @@ def test_cohere_order_is_used_and_failure_is_harmless(monkeypatch):
 
 # ── tracing ──
 
-def test_traces_carry_every_step_and_no_personal_details(app, manager_user, monkeypatch):
-    """Captures what would be sent to LangSmith and looks for real names."""
-    import json
-    from langsmith import Client
-    from app.config import Config
+def test_traces_carry_every_step_and_no_personal_details(app, manager_user, sent_to_langsmith):
     from app.models import Order
-
-    sent = []
-
-    class Session:
-        """Stands in for the HTTP session, below the client's own masking."""
-        def request(self, method, url, **kwargs):
-            sent.append(kwargs.get("data") or b"")
-            raise ConnectionError("not sending")
-        def mount(self, *a): pass
-        def close(self): pass
-
-    monkeypatch.setattr(Config, "LANGSMITH_TRACING", True)
-    monkeypatch.setattr(Config, "LANGSMITH_API_KEY", "key")
-    client = Client(api_key="key", session=Session(), auto_batch_tracing=False,
-                    hide_inputs=tracing.redact, hide_outputs=tracing.redact)
-    monkeypatch.setattr(tracing, "_client", client)
 
     with app.app_context():
         customer = Order.query.first().customer_name
         answer_query(manager_user, f"orders for Ravi Kumar, customer {customer}, 98765 43210")
-    body = b"".join(d if isinstance(d, bytes) else json.dumps(d).encode() for d in sent).decode()
-    for step in ("rewrite", "route", "retrieve", "rank", "generate"):
+    body = sent_to_langsmith()
+    for step in ("rewrite", "route", "database", "retrieve", "rank", "generate"):
         assert f'"{step}"' in body, step
     assert "[name]" in body and "[phone]" in body
-    for private in ("Ravi", customer, "98765"):
+    for private in ("Ravi", customer, customer.split()[0], "98765"):
         assert private not in body, private
 
 

@@ -108,6 +108,7 @@ def build_live_decision_context(filters: dict, user=None) -> tuple[list[str], li
     from sqlalchemy import func
     from app.extensions import db
     from app.models import Order, Decision
+    from app.rag.tracing import mask_contacts
 
     q = db.session.query(Order).join(Decision, Decision.order_id == Order.id)
 
@@ -152,7 +153,7 @@ def build_live_decision_context(filters: dict, user=None) -> tuple[list[str], li
         f"SHAP factor breakdown (signed % contribution toward NO-GO): {factors_text}. "
         f"Decided {decision.created_at.date().isoformat()}. "
         f"Order status now: {order.status.value.replace('_', ' ')}"
-        f"{f' ({order.failure_reason})' if order.failure_reason else ''}."
+        f"{f' ({mask_contacts(order.failure_reason)})' if order.failure_reason else ''}."
     )
 
     return [block], [{

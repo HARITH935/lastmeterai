@@ -63,7 +63,7 @@ _DUE_RE = re.compile(r"\b(due|deadlines?)\b", re.I)
 # About one numbered order: its facts, as opposed to why it was judged GO/NO-GO.
 _DETAIL_RE = re.compile(
     r"\b(status|where|address|phone|contact|customer|who|when|deadline|due|payment|amount|"
-    r"details?|package|size|delivered|assigned|agent|rating|info(?:rmation)?)\b", re.I
+    r"details?|package|size|delivered|assigned|agent|ratings?|feedback|reviews?|comments?|info(?:rmation)?)\b", re.I
 )
 _EXPLAIN_RE = re.compile(
     r"\b(why|explain|risk|no[- ]?go|go|decisions?|flagged|factors?|similar|like|before)\b", re.I
@@ -224,6 +224,8 @@ def _order(lookup: Lookup, filters: dict, user):
     if order.rating is not None:
         comment = f', "{order.rating_comment}"' if order.rating_comment else ""
         lines.append(f"- Customer rating: {order.rating} of 5{comment}")
+    elif order.status.value == "delivered":
+        lines.append("- Customer rating: none yet")
     if decision:
         lines.append(f"- AI decision: {decision.decision.value}, risk {decision.risk_score} out of 100")
     return _result("\n".join(lines) + "\n", "orders", f"order {number}")
@@ -388,8 +390,6 @@ def _feedback(lookup: Lookup, filters: dict, user):
     from app.models import Order
 
     q = analytics.in_scope(Order.query, filters, user, Order.created_at).filter(Order.rating.isnot(None))
-    if filters.get("order_number"):
-        q = q.filter(Order.order_number == filters["order_number"])
     ratings = [r for (r,) in q.with_entities(Order.rating)]
     scope = analytics.scope_text(filters, user)
     if not ratings:
