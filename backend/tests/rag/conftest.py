@@ -39,6 +39,8 @@ os.environ["GEMINI_API_KEY"] = ""
 # Likewise no other service, whatever the developer's .env says.
 os.environ["RAG_VECTOR_BACKEND"] = os.environ.get("RAG_TEST_VECTOR_BACKEND", "numpy")
 os.environ["RAG_CHROMA_PREFIX"] = f"test-{os.getpid()}"
+os.environ["RAG_SYNC_IN_BACKGROUND"] = "false"
+os.environ["CHROMA_HOST"] = os.environ.get("RAG_TEST_CHROMA_HOST", "")
 os.environ["COHERE_API_KEY"] = ""
 os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["LANGSMITH_API_KEY"] = ""

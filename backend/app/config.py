@@ -42,18 +42,18 @@ class Config:
     RAG_CHROMA_DIR = os.environ.get("RAG_CHROMA_DIR", "../ml/rag/chroma")
     # Where vectors live:
     #   "numpy"        in-process matrix mirrored to RAG_CHROMA_DIR (default)
-    #   "chroma"       a Chroma server at CHROMA_HOST:CHROMA_PORT
-    #   "chroma_cloud" hosted Chroma — needs the three CHROMA_* values below
+    #   "chroma"       ChromaDB, embedded in this process and stored in
+    #                  RAG_CHROMA_DIR — or on a server, when CHROMA_HOST is set
     RAG_VECTOR_BACKEND = os.environ.get("RAG_VECTOR_BACKEND", "numpy").lower()
-    CHROMA_HOST = os.environ.get("CHROMA_HOST", "localhost")
+    CHROMA_HOST = os.environ.get("CHROMA_HOST") or None
     CHROMA_PORT = int(os.environ.get("CHROMA_PORT", "8000"))
-    CHROMA_API_KEY = os.environ.get("CHROMA_API_KEY") or None
-    CHROMA_TENANT = os.environ.get("CHROMA_TENANT") or None
-    CHROMA_DATABASE = os.environ.get("CHROMA_DATABASE") or None
-    # Prepended to collection names. Give each environment its own: syncing
+    # Prepended to collection names. Give each environment sharing a Chroma
+    # server its own: syncing
     # deletes vectors whose decision isn't in *this* database, so a laptop
     # sharing production's prefix would empty production's index.
     RAG_CHROMA_PREFIX = os.environ.get("RAG_CHROMA_PREFIX", "lastmeter-dev")
+    # Off only for tests and evaluation, which need the index complete first.
+    RAG_SYNC_IN_BACKGROUND = os.environ.get("RAG_SYNC_IN_BACKGROUND", "true").lower() == "true"
     # Blank uses the per-model default measured in app/rag/search.py.
     RAG_MIN_SIMILARITY = os.environ.get("RAG_MIN_SIMILARITY") or None
     # Hosted reranking; skipped when unset.
@@ -63,6 +63,9 @@ class Config:
     # masked) to LangSmith, so it needs both the switch and a key.
     LANGSMITH_TRACING = os.environ.get("LANGSMITH_TRACING", "false").lower() == "true"
     LANGSMITH_API_KEY = os.environ.get("LANGSMITH_API_KEY") or None
+    # Accounts live in one region, and a key gets a 403 from any other. Blank
+    # means the US default; also https://eu. / https://aws.api.smith.langchain.com
+    LANGSMITH_ENDPOINT = os.environ.get("LANGSMITH_ENDPOINT") or None
     LANGSMITH_PROJECT = os.environ.get("LANGSMITH_PROJECT", "lastmeter-rag")
     # "gemini" keeps the process small enough for a 512MB instance: the local
     # backend pulls in ~365MB of torch runtime, which alone exceeds what's left

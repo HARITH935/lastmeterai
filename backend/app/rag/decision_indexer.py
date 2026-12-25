@@ -76,8 +76,13 @@ def upsert_decision(decision) -> None:
     Decision row is created, so Index B stays current without a full
     reindex. Silently no-ops on any embedding/index failure so it can never
     break the actual GO/NO-GO prediction pipeline."""
+    from app.rag.service import is_syncing
     from app.rag.vectorstore import get_vectorstore, DECISION_COLLECTION
 
+    if is_syncing():
+        # Would queue behind the sync for the embedding rate limit and hold up
+        # whoever is saving the decision. The next sync picks it up.
+        return
     try:
         store = get_vectorstore(DECISION_COLLECTION)
         doc = _decision_to_document(decision)

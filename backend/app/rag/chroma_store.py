@@ -1,9 +1,8 @@
 """
 Chroma-backed vector store — same surface as the numpy VectorStore.
 
-Talks to a Chroma server or Chroma Cloud over HTTP, so no index lives in this
-process. That is the point: embedding the full chromadb package is what ran the
-512MB instance out of memory.
+Runs embedded in this process by default, or against a Chroma server when
+CHROMA_HOST is set.
 """
 
 from __future__ import annotations
@@ -12,7 +11,7 @@ import hashlib
 
 from langchain_core.documents import Document
 
-# Stays under Chroma Cloud's per-request record limits.
+# Records per request.
 _PAGE = 100
 
 _client = None
@@ -27,17 +26,12 @@ def _get_client():
         from app.config import Config
 
         settings = Settings(anonymized_telemetry=False)
-        if Config.RAG_VECTOR_BACKEND == "chroma_cloud":
-            _client = chromadb.CloudClient(
-                tenant=Config.CHROMA_TENANT,
-                database=Config.CHROMA_DATABASE,
-                api_key=Config.CHROMA_API_KEY,
-                settings=settings,
-            )
-        else:
+        if Config.CHROMA_HOST:
             _client = chromadb.HttpClient(
                 host=Config.CHROMA_HOST, port=Config.CHROMA_PORT, settings=settings
             )
+        else:
+            _client = chromadb.PersistentClient(path=Config.RAG_CHROMA_DIR, settings=settings)
     return _client
 
 

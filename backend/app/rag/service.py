@@ -9,7 +9,8 @@ Each step takes and returns the same state dict, and each is its own span in
 LangSmith. A step that settles the answer sets `answer`, and later steps pass
 it through untouched.
 
-The indexes are synced on first use and every few minutes after: Render has no
+The indexes are synced in the background, on first use and every few minutes
+after: Render has no
 persistent disk, so the numpy index starts empty after a restart, and either
 backend can miss a decision whose incremental upsert failed.
 """
@@ -17,6 +18,7 @@ backend can miss a decision whose incremental upsert failed.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from types import SimpleNamespace
 
@@ -30,29 +32,61 @@ ANALYTICS_ROUTE = "analytics"
 
 _SYNC_INTERVAL = 300
 _synced_at: float | None = None
+_sync_lock = threading.Lock()
+
+_STILL_INDEXING = (
+    "Note: past decisions are still being indexed after a restart, so this may "
+    "be incomplete. Try again in a few minutes."
+)
 
 # Filters that already restrict history to relevant records, so a low text
 # similarity ("anything in Adyar yesterday?") says nothing about relevance.
 _NARROWING = ("area", "agent_ids", "date_from", "order_number")
 
 
-def _ensure_indexed() -> None:
+def is_syncing() -> bool:
+    return _sync_lock.locked()
+
+
+def _sync(app) -> None:
+    """Refresh both indexes. The caller holds _sync_lock; this releases it."""
     global _synced_at
-    if _synced_at is not None and time.monotonic() - _synced_at < _SYNC_INTERVAL:
-        return
     from app.rag import sop_loader, decision_indexer
-    from app.rag.vectorstore import collection_count, DECISION_COLLECTION, SOP_COLLECTION
 
     try:
-        sop_loader.sync()
-        decision_indexer.sync()
+        with app.app_context():
+            sop_loader.sync()
+            decision_indexer.sync()
     except Exception as exc:
-        # A failed refresh shouldn't take down search over what is already
-        # indexed. With nothing indexed there is nothing to fall back to.
-        if not (collection_count(SOP_COLLECTION) or collection_count(DECISION_COLLECTION)):
-            raise
-        log.warning("Index sync failed (%s) — searching the existing index.", exc)
-    _synced_at = time.monotonic()
+        log.warning("Index sync failed (%s) — searching what is already indexed.", exc)
+    finally:
+        _synced_at = time.monotonic()
+        _sync_lock.release()
+
+
+def _ensure_indexed() -> None:
+    """Start a sync if one is due, without making the question wait for it.
+
+    Embedding every decision takes minutes at the API's rate limit. Until it
+    finishes, questions search what is indexed so far. Only the handful of
+    policy chunks is waited for, so there is always something to search. The
+    lock keeps two questions from embedding the same records twice.
+    """
+    from flask import current_app
+
+    from app.config import Config
+    from app.rag import sop_loader
+    from app.rag.vectorstore import collection_count, SOP_COLLECTION
+
+    due = _synced_at is None or time.monotonic() - _synced_at >= _SYNC_INTERVAL
+    if due and _sync_lock.acquire(blocking=False):
+        app = current_app._get_current_object()
+        if Config.RAG_SYNC_IN_BACKGROUND:
+            threading.Thread(target=_sync, args=(app,), daemon=True).start()
+        else:
+            _sync(app)
+    if collection_count(SOP_COLLECTION) == 0:
+        sop_loader.sync()
 
 
 # ── steps ────────────────────────────────────────────────────────────────────
@@ -119,6 +153,8 @@ def _retrieve(state: dict) -> dict:
         missing_order = filters["order_number"]
 
     _ensure_indexed()
+    # Only the first sync since startup: later ones refresh a complete index.
+    state = {**state, "still_indexing": _synced_at is None and is_syncing()}
     # A reranker can sort a wider pool; without one, extra candidates are noise.
     k = Config.RAG_TOP_K * 2 if reranker.is_enabled() else Config.RAG_TOP_K
     p_blocks, p_sources, p_best = search_policy(question, k)
@@ -179,6 +215,17 @@ def _missing_order_answer(state: dict) -> str:
     return f"{notice}\n\n{heading}\n\n{_fallback_answer(state['blocks'], state['sources'], lead_in=False)}"
 
 
+def _plan_from_database(state: dict) -> dict | None:
+    from app.rag import planner
+
+    found = planner.plan(state["question"])
+    if not found:
+        return None
+    plan, decision = found
+    filters = {**state["filters"], **({"decision": decision} if decision else {})}
+    return _analytics({**state, "plan": plan, "filters": filters, "route": ANALYTICS_ROUTE})
+
+
 def _generate(state: dict) -> dict:
     if state.get("answer"):
         return state
@@ -187,8 +234,16 @@ def _generate(state: dict) -> dict:
     from app.rag.generation import _NO_CONTEXT_REFUSAL, cited_sources, generate_answer
 
     answer, tokens = generate_answer(state["question"], state["blocks"], state["sources"])
+    if answer == _NO_CONTEXT_REFUSAL:
+        # The text sources don't hold it, but the database might.
+        planned = _plan_from_database(state)
+        if planned:
+            return {**planned, "tokens_used": tokens}
     # Listing sources under "I don't know" would suggest they held the answer.
     sources = [] if answer == _NO_CONTEXT_REFUSAL else cited_sources(answer, state["sources"])
+    used_history = not sources or any(s["citation"].startswith("decision_log:") for s in sources)
+    if state.get("still_indexing") and used_history:
+        answer = f"{answer}\n\n{_STILL_INDEXING}"
     return {**state, "answer": answer, "tokens_used": tokens, "sources": sources}
 
 

@@ -35,6 +35,10 @@ to RAG rather than a canned reply).
    none left is replaced by the retrieved sources. Identical prompts are answered
    from an in-process cache; the prompt contains the retrieved records, so users
    with different access never share an entry.
+8. **Second chance** (`planner.py`) — before refusing, Gemini is asked whether one
+   of the fixed queries from step 3 fits. It only fills in a form that is checked
+   against allowed values; it never writes SQL. This catches numbers questions the
+   wording rules miss, and costs one extra call only on would-be refusals.
 
 ## Vector storage
 
@@ -43,28 +47,31 @@ to RAG rather than a canned reply).
 | Value | Where vectors live | Survives a Render restart |
 |---|---|---|
 | `numpy` (default) | in process, mirrored to `RAG_CHROMA_DIR` | no |
-| `chroma` | your Chroma server (`CHROMA_HOST`/`CHROMA_PORT`) | yes |
-| `chroma_cloud` | Chroma Cloud (`CHROMA_API_KEY`/`TENANT`/`DATABASE`) | yes |
+| `chroma` | ChromaDB in process, stored in `RAG_CHROMA_DIR` | no |
+| `chroma` + `CHROMA_HOST` | your own Chroma server | yes |
 
-Both Chroma options use the HTTP-only client. **Never** add the full `chromadb`
-package or `sentence-transformers` to `requirements.txt`: the first shares a
-module name with the client, and the second makes `langchain-text-splitters`
-load torch, which takes the 512MB instance down.
+Chroma Cloud isn't an option: it was wound down in December 2026.
+
+**Never** add `sentence-transformers` to `requirements.txt`. It makes
+`langchain-text-splitters` load torch, which takes the 512MB instance down.
 
 Peak memory in a Linux container capped at 512MB, over a full index build plus
-124 questions (embedding and generation calls stubbed): **188MB** `numpy`,
-**199MB** `chroma`, **241MB** `chroma` with LangSmith tracing.
+124 questions (embedding and generation calls stubbed): **195MB** `numpy`,
+**235MB** embedded `chroma`, **273MB** embedded `chroma` with LangSmith tracing.
 
-**Set a different `RAG_CHROMA_PREFIX` per environment.** Syncing removes vectors
-whose decision isn't in the local database, so two environments sharing a prefix
-would delete each other's index.
+If environments share a Chroma server, **give each its own `RAG_CHROMA_PREFIX`**.
+Syncing removes vectors whose decision isn't in the local database, so two
+environments sharing a prefix would delete each other's index.
 
-Indexes sync on first use and at most every five minutes after that, embedding
-only new or changed text.
+Indexes sync in the background, on first use and at most every five minutes
+after that, embedding only new or changed text. Questions never wait for past
+decisions to be embedded; until the first sync after a restart finishes, answers
+that rely on them say they may be incomplete.
 
 ## Tracing
 
-`LANGSMITH_TRACING=true` plus `LANGSMITH_API_KEY`. Agent and customer names,
+`LANGSMITH_TRACING=true` plus `LANGSMITH_API_KEY`, and `LANGSMITH_ENDPOINT` if
+the account isn't in the default US region (a 403 is the symptom). Agent and customer names,
 usernames, emails and phone numbers are masked first (`tracing.py`). Order
 numbers, areas and risk details are sent as they are.
 
@@ -104,17 +111,18 @@ short, so a deploy doesn't strictly need this.
   retrieved sources. This is routine, not an error path.
 - **Embeddings are rate-limited per minute** (~100 texts). Reindexing paces
   itself to stay under; queries embed one text and never come close.
-- **No persistent disk on Render**, so the `numpy` index is rebuilt after every
-  restart: roughly a minute per 100 decisions with API embeddings, paid by
-  whoever asks first. The Chroma backends avoid this.
+- **No persistent disk on Render**, so the index is rebuilt after every
+  restart: roughly a minute per 100 decisions with API embeddings. It runs
+  in the background, and history answers are incomplete until it finishes. A Chroma server avoids this;
+  embedded ChromaDB does not.
 - **The SOP corpus is six documents, ~476 words.** Anything outside those
   topics is correctly refused — coverage is limited by content, not by code.
   Customer-unreachable scenarios, for example, aren't covered anywhere.
 - **`chat_service` routes only the `general` intent to RAG.** Every other
   intent keeps its existing structured reply.
-- **In `/chat`, the intent classifier runs first**, so a numbers question it
-  recognises as another intent never reaches the analytics step. The dashboard
-  assistant always goes straight to RAG.
+- **In `/chat`, counts and rankings go to RAG whatever the intent**, except
+  earnings and weather. Only the wording rules in `analytics.py` decide this, so
+  a question only the planner would catch can still get another intent's reply.
 
 ## Evaluation
 
@@ -138,7 +146,6 @@ model, so install `requirements-dev.txt`.
 ```sh
 cd backend && python3 -m pytest tests/rag -q
 
-# the same tests against a Chroma server
-chroma run --port 8000 &
+# the same tests on ChromaDB instead of numpy
 RAG_TEST_VECTOR_BACKEND=chroma python3 -m pytest tests/rag -q
 ```

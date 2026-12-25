@@ -76,7 +76,8 @@ def trace_context():
         if _client is None:
             from langsmith import Client
             _client = Client(
-                api_key=Config.LANGSMITH_API_KEY, hide_inputs=redact, hide_outputs=redact
+                api_url=Config.LANGSMITH_ENDPOINT, api_key=Config.LANGSMITH_API_KEY,
+                hide_inputs=redact, hide_outputs=redact
             )
     except Exception as exc:
         # Without the name list nothing can be masked, so send nothing.

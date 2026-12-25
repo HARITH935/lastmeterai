@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 
 _COUNT_RE = re.compile(r"\b(how many|number of|count|total|how often)\b", re.I)
@@ -44,30 +44,75 @@ _POLICY_RE = re.compile(
 )
 _LOOKUP_RE = re.compile(r"\b(similar|why)\b", re.I)
 
+# "Who is the best agent?", "which agents need to improve?" — a ranking with no
+# measure named, so delivery success is the measure.
+_PERFORMANCE_RE = re.compile(
+    r"\b(?:best|worst|top|weakest|strongest|struggling|underperforming)\s+(?:\w+\s+)?"
+    r"(?P<who>agents?|drivers?|performers?|areas?)\b"
+    r"|\b(?:who|which (?:agents?|drivers?))\b.*\b(?:improv\w*|perform\w*|struggl\w*|(?:is|are) (?:the )?(?:best|worst))\b"
+    r"|\b(?:agents?|drivers?)(?:'s?)? performance\b",
+    re.I,
+)
+
+# Tolerates the usual misspellings ("coustomer", "custmer").
+_CUSTOMER_RE = re.compile(r"\bc[ou]{1,2}st[aeou]?m[aeo]?rs?\b", re.I)
+_FREQUENT_RE = re.compile(r"\b(?:frequent\w*|regular|repeat|loyal|most|more|top|best|highest)\b", re.I)
+
+# "Who has less delivery?", "who completed more deliveries?" — agents, by orders
+# delivered. The first group is present when the smallest is wanted.
+_WHO_DELIVERS_RE = re.compile(
+    r"\bwho\b.*\b(?:(less|least|fewest|fewer|lowest)|more|most|highest)\b.*\bdeliver", re.I
+)
+
+METRICS = frozenset({
+    "count", "rate", "avg_risk", "factors", "performance", "payment_total", "avg_rating",
+})
+STATUSES = frozenset(_STATUS_RES)
+GROUPS = frozenset({
+    "area", "agent", "customer", "day", "time_window", "package_size", "residence_type",
+    "status", "failure_reason",
+})
+
 _MAX_ROWS = 10
+# Below this many finished orders each, a success rate is mostly luck.
+_SMALL_SAMPLE = 10
 
 
 @dataclass(frozen=True)
 class Plan:
-    metric: str                 # count | rate | avg_risk | factors
+    metric: str                 # one of METRICS
     subject: str                # decisions | orders
     status: str | None = None   # order status, when subject is orders
-    group: str | None = None    # area | agent | day
+    group: str | None = None    # one of GROUPS
     ascending: bool = False
 
 
 def parse(query: str, filters: dict) -> Plan | None:
     """The query this question maps to, or None if it isn't a numbers question."""
-    if filters.get("order_number") or _POLICY_RE.search(query) or _LOOKUP_RE.search(query):
+    if filters.get("order_number"):
+        return None
+
+    status = next((s for s, rx in _STATUS_RES.items() if rx.search(query)), None)
+    performance = _PERFORMANCE_RE.search(query)
+    if performance and not (status or _DECISION_RE.search(query) or _COUNT_RE.search(query)):
+        by_area = (performance.group("who") or "").lower().startswith("area")
+        return Plan("performance", "orders", group="area" if by_area else "agent")
+
+    if _POLICY_RE.search(query) or _LOOKUP_RE.search(query):
         return None
 
     if _FACTOR_RE.search(query) and _DECISION_RE.search(query):
         return Plan("factors", "decisions")
 
-    status = next((s for s, rx in _STATUS_RES.items() if rx.search(query)), None)
     about_decisions = bool(_DECISION_RE.search(query)) and not status
+    if _CUSTOMER_RE.search(query) and _FREQUENT_RE.search(query):
+        return Plan("count", "decisions" if about_decisions else "orders", status, "customer")
     if not (about_decisions or status or _ORDER_RE.search(query)):
         return None
+
+    who = _WHO_DELIVERS_RE.search(query)
+    if who and not about_decisions and status in (None, "delivered"):
+        return Plan("count", "orders", "delivered", "agent", ascending=bool(who.group(1)))
 
     group = next((g for g, rx in _GROUPS.items() if rx.search(query)), None)
     superlative = _SUPERLATIVE_RE.search(query)
@@ -110,6 +155,15 @@ def _in_scope(q, filters: dict, user, date_column):
     return q
 
 
+def _order_columns() -> tuple:
+    from app.models import Order
+
+    return (
+        Order.customer_name.label("customer"), Order.time_window,
+        Order.package_size, Order.residence_type,
+    )
+
+
 def _decision_rows(filters: dict, user) -> list:
     """Each order's latest decision within the period, so a re-run order counts
     once rather than once per run."""
@@ -125,7 +179,7 @@ def _decision_rows(filters: dict, user) -> list:
     return (
         db.session.query(
             Decision.decision, Decision.risk_score, Decision.shap_values,
-            Decision.created_at, Order.area, User.name.label("agent"),
+            Decision.created_at, Order.area, User.name.label("agent"), *_order_columns(),
         )
         .join(Order, Decision.order_id == Order.id)
         .outerjoin(User, Order.agent_id == User.id)
@@ -139,7 +193,10 @@ def _order_rows(filters: dict, user) -> list:
     from app.models import Order, User
 
     return _in_scope(
-        db.session.query(Order.status, Order.created_at, Order.area, User.name.label("agent"))
+        db.session.query(
+            Order.status, Order.failure_reason, Order.payment_amount, Order.rating,
+            Order.created_at, Order.area, User.name.label("agent"), *_order_columns(),
+        )
         .outerjoin(User, Order.agent_id == User.id),
         filters, user, Order.created_at,
     ).all()
@@ -171,6 +228,12 @@ def _measure(plan: Plan, rows: list, is_hit) -> tuple[float, str]:
     if plan.metric == "avg_risk":
         value = sum(r.risk_score for r in rows) / len(rows)
         return value, f"{value:.0f} average risk ({_plural(len(rows), 'order')})"
+    if plan.metric == "payment_total":
+        value = sum(r.payment_amount for r in rows if is_hit(r))
+        return value, f"₹{value:,.0f}"
+    if plan.metric == "avg_rating":
+        value = sum(r.rating for r in rows) / len(rows)
+        return value, f"{value:.1f} of 5 stars ({_plural(len(rows), 'rating')})"
     hits = sum(1 for r in rows if is_hit(r))
     if plan.metric == "rate":
         return hits / len(rows), f"{100 * hits / len(rows):.0f}% ({hits} of {len(rows)})"
@@ -196,6 +259,13 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
             # Open orders haven't had an outcome yet, so they'd dilute the rate.
             rows = [r for r in rows if r.status.value in ("delivered", "failed")]
             basis += " Only delivered and failed orders count toward a rate."
+        if plan.metric == "avg_rating":
+            rows = [r for r in rows if r.rating is not None]
+        if plan.group == "failure_reason":
+            rows = [r for r in rows if r.status.value == "failed"]
+            plan = replace(plan, status="failed")
+        if plan.group == "customer":
+            basis += " Customers are matched by name."
         label = f"{plan.status.replace('_', ' ')} order" if plan.status else "order"
         is_hit = (lambda r: r.status.value == plan.status) if plan.status else (lambda r: True)
         noun = _plural(len(rows), "order")
@@ -205,10 +275,16 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
     if not rows:
         return f"There are no matching records{scope}. {tag}", sources
 
-    if plan.metric == "factors":
+    if plan.metric == "performance":
+        text = _performance(plan, rows, scope)
+    elif plan.metric == "factors":
         text = _factors(rows, is_hit, label, scope)
     elif plan.group:
         text = _grouped(plan, rows, is_hit, label, scope)
+    elif plan.metric == "payment_total":
+        text = f"The total value of {label}s{scope} is {_measure(plan, rows, is_hit)[1]}."
+    elif plan.metric == "avg_rating":
+        text = f"The average customer rating{scope} is {_measure(plan, rows, is_hit)[1]}."
     elif plan.metric == "avg_risk":
         value, _ = _measure(plan, rows, is_hit)
         text = f"The average risk score{scope} is {value:.0f} out of 100, across {_plural(len(rows), 'order')}."
@@ -226,7 +302,11 @@ def _grouped(plan: Plan, rows: list, is_hit, label: str, scope: str) -> str:
     groups = defaultdict(list)
     for r in rows:
         key = r.created_at.date().isoformat() if plan.group == "day" else getattr(r, plan.group)
-        groups[key or "unassigned"].append(r)
+        key = getattr(key, "value", key)  # enum columns
+        missing = "unassigned" if plan.group == "agent" else "not recorded"
+        groups[key or missing].append(r)
+    if plan.group == "agent" and len(groups) > 1:
+        groups.pop("unassigned", None)  # not someone who can be ranked
     measured = [(key, *_measure(plan, members, is_hit)) for key, members in groups.items()]
 
     if plan.group == "day":
@@ -242,9 +322,55 @@ def _grouped(plan: Plan, rows: list, is_hit, label: str, scope: str) -> str:
         "avg_risk": "Average risk score",
         "rate": f"{label.removesuffix(' order')} rate",
         "count": f"{label}s",
+        "payment_total": f"total value of {label}s",
+        "avg_rating": "average customer rating",
     }[plan.metric]
     lines = "\n".join(f"- {key}: {text}" for key, _, text in shown)
-    return f"{what[0].upper()}{what[1:]} by {plan.group}{scope}{note}:\n{lines}\n"
+    return f"{what[0].upper()}{what[1:]} by {plan.group.replace('_', ' ')}{scope}{note}:\n{lines}\n"
+
+
+def _performance(plan: Plan, rows: list, scope: str) -> str:
+    """Highest and lowest delivery success, naming everyone tied at each end:
+    picking one of five equals would single someone out arbitrarily."""
+    groups = defaultdict(list)
+    for r in rows:
+        name = getattr(r, plan.group)
+        if name and r.status.value in ("delivered", "failed"):
+            groups[name].append(r)
+    if not groups:
+        return f"No {plan.group} has a delivered or failed order{scope} yet, so there is nothing to compare."
+
+    delivered = {n: sum(r.status.value == "delivered" for r in g) for n, g in groups.items()}
+    by_rate = defaultdict(list)
+    for name, members in groups.items():
+        by_rate[delivered[name] / len(members)].append(name)
+
+    def names_at(rate: float) -> str:
+        return ", ".join(f"{n} ({delivered[n]} of {len(groups[n])})" for n in sorted(by_rate[rate]))
+
+    high, low = max(by_rate), min(by_rate)
+    lines = [f"Delivery success by {plan.group}{scope}, as delivered out of finished orders:"]
+    if high == low:
+        lines.append(f"- All at {high:.0%}: {names_at(high)}")
+    else:
+        lines.append(f"- Highest, {high:.0%}: {names_at(high)}")
+        lines.append(f"- Lowest, {low:.0%}: {names_at(low)}")
+
+    if low < 1:
+        reasons = defaultdict(int)
+        for name in by_rate[low]:
+            for r in groups[name]:
+                if r.status.value == "failed":
+                    reasons[r.failure_reason or "no reason recorded"] += 1
+        top = sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
+        lines.append("- Why the lowest group's deliveries failed: " + ", ".join(f"{r} ({n})" for r, n in top))
+
+    if min(len(g) for g in groups.values()) < _SMALL_SAMPLE:
+        lines.append(
+            f"\nSome have fewer than {_SMALL_SAMPLE} finished orders, too few to judge anyone "
+            "fairly. Treat this as a starting point."
+        )
+    return "\n".join(lines) + "\n"
 
 
 def _factors(rows: list, is_hit, label: str, scope: str) -> str:

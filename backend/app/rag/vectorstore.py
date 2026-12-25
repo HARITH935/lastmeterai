@@ -12,8 +12,8 @@ Two backends, chosen by RAG_VECTOR_BACKEND, with the same methods:
   mirrored to RAG_CHROMA_DIR as `<name>.npy` + `<name>.json`. Well under a
   millisecond at a few hundred vectors and no extra memory, but Render has no
   persistent disk, so it's rebuilt after every restart.
-- "chroma" / "chroma_cloud" (chroma_store.ChromaStore): vectors live in a
-  Chroma server, so they survive restarts.
+- "chroma" (chroma_store.ChromaStore): ChromaDB, embedded in this process or on
+  a server. Embedded, it is rebuilt after a Render restart just like numpy.
 """
 
 from __future__ import annotations
@@ -29,6 +29,8 @@ log = logging.getLogger(__name__)
 
 SOP_COLLECTION = "sop_policy"
 DECISION_COLLECTION = "decision_log"
+
+_SYNC_BATCH = 40
 
 _embeddings = None
 _stores: dict[str, "VectorStore"] = {}
@@ -261,8 +263,10 @@ def sync_collection(store, docs: list[Document], ids: list[str]) -> int:
     ]
     if stale:
         store.delete(stale)
-    if changed:
-        store.add_documents([doc for doc, _ in changed], ids=[i for _, i in changed])
+    # In batches, so records become searchable as they go.
+    for start in range(0, len(changed), _SYNC_BATCH):
+        batch = changed[start:start + _SYNC_BATCH]
+        store.add_documents([doc for doc, _ in batch], ids=[i for _, i in batch])
     if stale or changed:
         log.info("Synced %s: %d embedded, %d removed.", store.name, len(changed), len(stale))
     return len(changed)

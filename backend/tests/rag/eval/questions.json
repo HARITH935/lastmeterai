@@ -42,6 +42,8 @@
 {"q":"most common reasons for NO-GO","only":"sql:decisions"},
 {"q":"NO-GO trend per day","only":"sql:decisions"},
 {"q":"how many orders were delivered","only":"sql:orders"},
+{"q":"who is best agent nd who can improve there work?","only":"sql:orders"},
+{"q":"whoo is more frequent coustomer","only":"sql:orders"},
 {"q":"which agent has the highest failure rate","only":"sql:orders"},
 
 {"q":"what about Velachery?","history":["How many NO-GOs in Adyar?"],"only":"sql:decisions","says":"Velachery"},
