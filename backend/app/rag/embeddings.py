@@ -42,6 +42,10 @@ _BATCH_SIZE = 20
 # never comes close.
 _ITEMS_PER_MINUTE = 90
 _RETRY_DELAYS = (15, 30, 60)
+# Someone is waiting on a question, and keyword search can stand in for a failed
+# embedding, so it gets one quick retry instead of up to 105s of backoff.
+_QUERY_RETRY_DELAYS = (1,)
+_QUERY_CACHE_SIZE = 256
 
 _TRANSIENT_SIGNS = ("quota", "deadline", "unavailable", "timeout", "503", "504", "429")
 
@@ -59,6 +63,7 @@ class GeminiEmbeddings:
         # Read by the vector store to tell whether an index on disk was built
         # by this model, and so whether its vectors are comparable at all.
         self.signature = f"gemini:{self._model}"
+        self._query_cache: dict[str, list[float]] = {}
         self._recent: list[float] = []  # timestamps of recently embedded texts
 
     def _throttle(self, count: int) -> None:
@@ -77,7 +82,7 @@ class GeminiEmbeddings:
                 self._recent = [t for t in self._recent if now - t < 60]
         self._recent.extend([time.monotonic()] * count)
 
-    def _embed(self, content, task_type: str):
+    def _embed(self, content, task_type: str, delays=_RETRY_DELAYS):
         import time
 
         import google.generativeai as genai
@@ -88,7 +93,7 @@ class GeminiEmbeddings:
         # worker until it's killed (a 502 with no traceback). REST goes through
         # the patched socket layer and behaves.
         genai.configure(api_key=self._api_key, transport="rest")
-        for attempt, delay in enumerate((*_RETRY_DELAYS, None)):
+        for delay in (*delays, None):
             try:
                 result = genai.embed_content(
                     model=self._model, content=content, task_type=task_type
@@ -113,7 +118,15 @@ class GeminiEmbeddings:
         return vectors
 
     def embed_query(self, text: str) -> list[float]:
-        return self._embed(text, _QUERY_TASK)
+        # Both indexes embed the same question, so without this every question
+        # would cost two API calls.
+        cached = self._query_cache.get(text)
+        if cached is None:
+            cached = self._embed(text, _QUERY_TASK, _QUERY_RETRY_DELAYS)
+            if len(self._query_cache) >= _QUERY_CACHE_SIZE:
+                self._query_cache.pop(next(iter(self._query_cache)))
+            self._query_cache[text] = cached
+        return cached
 
 
 def build_embeddings():

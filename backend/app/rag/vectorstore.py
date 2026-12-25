@@ -6,18 +6,14 @@ Index B ("decision_log") — one document per historical Decision row, with
                             structured metadata for hybrid (semantic + filter)
                             retrieval.
 
-A plain numpy matrix with cosine similarity, not a vector database. The whole
-corpus is a few hundred vectors (~4MB), and chromadb + langchain cost ~55MB
-of memory just to import — on Render's 512MB instance that overhead alone is
-what ran the process out of memory. numpy is already resident for the ML
-models, so this costs nothing extra. Brute-force search over a few hundred
-rows is well under a millisecond; a real index only earns its keep at tens of
-thousands.
+Two backends, chosen by RAG_VECTOR_BACKEND, with the same methods:
 
-Each collection persists as `<name>.npy` (vectors) + `<name>.json` (ids,
-texts, metadata, and the embedding signature) under RAG_CHROMA_DIR. Render
-has no persistent disk, so on a deploy the files don't survive and
-service._ensure_indexed() rebuilds them on first use.
+- "numpy" (VectorStore below): a matrix with brute-force cosine similarity,
+  mirrored to RAG_CHROMA_DIR as `<name>.npy` + `<name>.json`. Well under a
+  millisecond at a few hundred vectors and no extra memory, but Render has no
+  persistent disk, so it's rebuilt after every restart.
+- "chroma" (chroma_store.ChromaStore): ChromaDB, embedded in this process or on
+  a server. Embedded, it is rebuilt after a Render restart just like numpy.
 """
 
 from __future__ import annotations
@@ -25,24 +21,19 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import dataclass, field
 from pathlib import Path
+
+from langchain_core.documents import Document
 
 log = logging.getLogger(__name__)
 
 SOP_COLLECTION = "sop_policy"
 DECISION_COLLECTION = "decision_log"
 
+_SYNC_BATCH = 40
+
 _embeddings = None
 _stores: dict[str, "VectorStore"] = {}
-
-
-@dataclass
-class Document:
-    """A retrievable chunk: the text, plus metadata used for filtering and
-    citations. Same shape as the LangChain class it replaces."""
-    page_content: str
-    metadata: dict = field(default_factory=dict)
 
 
 def get_embeddings():
@@ -66,14 +57,29 @@ def _embedding_signature() -> str:
     return getattr(emb, "signature", None) or f"local:{Config.RAG_EMBEDDING_MODEL}"
 
 
-def _matches(metadata: dict, where: dict | None) -> bool:
-    """Equality filter. Accepts a flat {key: value} dict (all keys must match)
-    or Chroma's {"$and": [{key: value}, ...]} form."""
+_OPERATORS = {
+    "$eq": lambda have, want: have == want,
+    "$in": lambda have, want: have in want,
+    "$gte": lambda have, want: have is not None and have >= want,
+    "$lte": lambda have, want: have is not None and have <= want,
+}
+
+
+def matches(metadata: dict, where: dict | None) -> bool:
+    """Evaluate a Chroma-style `where` filter in Python, so the numpy store and
+    the keyword index obey exactly the filter a Chroma server is given."""
     if not where:
         return True
-    if "$and" in where:
-        return all(_matches(metadata, clause) for clause in where["$and"])
-    return all(metadata.get(k) == v for k, v in where.items())
+    for key, want in where.items():
+        if key == "$and":
+            if not all(matches(metadata, clause) for clause in want):
+                return False
+        elif isinstance(want, dict):
+            if not all(_OPERATORS[op](metadata.get(key), value) for op, value in want.items()):
+                return False
+        elif metadata.get(key) != want:
+            return False
+    return True
 
 
 class VectorStore:
@@ -85,6 +91,7 @@ class VectorStore:
         from app.config import Config
 
         self.name = name
+        self.version = 0  # bumped on every write; the keyword index watches it
         self._dir = Path(Config.RAG_CHROMA_DIR)
         self._ids: list[str] = []
         self._texts: list[str] = []
@@ -126,6 +133,10 @@ class VectorStore:
             log.warning("Could not load index %s (%s) — starting empty.", self.name, exc)
 
     def _save(self) -> None:
+        self.version += 1
+        self._write()
+
+    def _write(self) -> None:
         """Write both files to temporary names, then rename into place, so a
         crash mid-write can't leave vectors and metadata out of step."""
         import numpy as np
@@ -205,7 +216,7 @@ class VectorStore:
         similarity, so lower is closer — the same convention Chroma used."""
         import numpy as np
 
-        candidates = [i for i, meta in enumerate(self._metadatas) if _matches(meta, filter)]
+        candidates = [i for i, meta in enumerate(self._metadatas) if matches(meta, filter)]
         if not candidates or k <= 0:
             return []
         query_vec = self._normalise(get_embeddings().embed_query(query))[0]
@@ -221,13 +232,44 @@ class VectorStore:
         return [doc for doc, _ in self.similarity_search_with_score(query, k=k, filter=filter)]
 
 
-def get_vectorstore(collection_name: str) -> VectorStore:
+def get_vectorstore(collection_name: str):
     """One store per collection per process, so the vectors are read from disk
     once and every write is visible to the next query immediately."""
+    from app.config import Config
+
     store = _stores.get(collection_name)
     if store is None:
-        store = _stores[collection_name] = VectorStore(collection_name)
+        if Config.RAG_VECTOR_BACKEND == "numpy":
+            store = VectorStore(collection_name)
+        else:
+            from app.rag.chroma_store import ChromaStore
+            store = ChromaStore(collection_name, _embedding_signature())
+        _stores[collection_name] = store
     return store
+
+
+def sync_collection(store, docs: list[Document], ids: list[str]) -> int:
+    """Make the store hold exactly `docs`, embedding only new or changed ones.
+    Returns how many were embedded."""
+    existing = store.get()
+    current = {
+        i: (text, meta)
+        for i, text, meta in zip(existing["ids"], existing["documents"], existing["metadatas"])
+    }
+    wanted = set(ids)
+    stale = [i for i in current if i not in wanted]
+    changed = [
+        (doc, i) for doc, i in zip(docs, ids) if current.get(i) != (doc.page_content, doc.metadata)
+    ]
+    if stale:
+        store.delete(stale)
+    # In batches, so records become searchable as they go.
+    for start in range(0, len(changed), _SYNC_BATCH):
+        batch = changed[start:start + _SYNC_BATCH]
+        store.add_documents([doc for doc, _ in batch], ids=[i for _, i in batch])
+    if stale or changed:
+        log.info("Synced %s: %d embedded, %d removed.", store.name, len(changed), len(stale))
+    return len(changed)
 
 
 def collection_count(collection_name: str) -> int:

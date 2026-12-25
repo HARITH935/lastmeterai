@@ -1,10 +1,9 @@
 """
 Index A — SOP/policy docs. Loads markdown files from RAG_SOP_DIR, chunks
-them, and (re)writes them into the "sop_policy" Chroma collection.
+them, and writes them into the "sop_policy" collection.
 
-SOP docs are small and change rarely, so this always does a full rebuild
-(delete + re-add) rather than incremental upsert — simpler, and cheap at
-this corpus size.
+sync() embeds only new or edited chunks and is what runs in normal use;
+reindex() rebuilds everything and backs `flask rag-reindex`.
 """
 
 from __future__ import annotations
@@ -24,34 +23,13 @@ def _sop_dir() -> Path:
 
 
 def _split(text: str) -> list[str]:
-    """Pack paragraphs into chunks of at most _CHUNK_SIZE characters.
+    """Split at headings and paragraphs first, mid-sentence only as a last
+    resort. Every current SOP fits in one chunk; this matters as they grow."""
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    Replaces LangChain's recursive splitter, which pulled langchain-core into
-    memory for a corpus where every document is a single chunk anyway (the
-    longest SOP is ~700 characters). Paragraph boundaries are kept intact;
-    only a paragraph longer than a whole chunk is cut mid-text, and those cuts
-    overlap by _CHUNK_OVERLAP so a sentence spanning the cut stays findable.
-    """
-    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
-    chunks: list[str] = []
-    current = ""
-    for para in paragraphs:
-        if len(para) > _CHUNK_SIZE:
-            if current:
-                chunks.append(current)
-                current = ""
-            step = _CHUNK_SIZE - _CHUNK_OVERLAP
-            chunks.extend(para[i:i + _CHUNK_SIZE] for i in range(0, len(para), step))
-            continue
-        candidate = f"{current}\n\n{para}" if current else para
-        if len(candidate) > _CHUNK_SIZE:
-            chunks.append(current)
-            current = para
-        else:
-            current = candidate
-    if current:
-        chunks.append(current)
-    return chunks
+    return RecursiveCharacterTextSplitter.from_language(
+        "markdown", chunk_size=_CHUNK_SIZE, chunk_overlap=_CHUNK_OVERLAP
+    ).split_text(text)
 
 
 def load_and_chunk() -> list:
@@ -86,21 +64,29 @@ def load_and_chunk() -> list:
     return docs
 
 
+def _ids(docs: list) -> list[str]:
+    return [f"sop-{d.metadata['source']}-{d.metadata['chunk_index']}" for d in docs]
+
+
+def sync() -> int:
+    """Bring Index A in line with the files, embedding only what changed."""
+    from app.rag.vectorstore import get_vectorstore, sync_collection, SOP_COLLECTION
+
+    docs = load_and_chunk()
+    return sync_collection(get_vectorstore(SOP_COLLECTION), docs, _ids(docs))
+
+
 def reindex() -> int:
     """Full rebuild of Index A. Returns the number of chunks indexed."""
     from app.rag.vectorstore import get_vectorstore, SOP_COLLECTION
 
     docs = load_and_chunk()
     store = get_vectorstore(SOP_COLLECTION)
-
-    # Clear existing entries before re-adding (full rebuild, not upsert).
-    existing = store.get()
-    if existing and existing.get("ids"):
-        store.delete(ids=existing["ids"])
-
+    existing = store.get()["ids"]
+    if existing:
+        store.delete(ids=existing)
     if docs:
-        ids = [f"sop-{d.metadata['source']}-{d.metadata['chunk_index']}" for d in docs]
-        store.add_documents(docs, ids=ids)
+        store.add_documents(docs, ids=_ids(docs))
 
     log.info("Index A (sop_policy) rebuilt: %d chunks.", len(docs))
     return len(docs)

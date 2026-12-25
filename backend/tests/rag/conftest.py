@@ -13,18 +13,18 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 # Env vars must be set before `app.config` (or anything importing it) is
 # first imported anywhere in the process — Config reads os.environ.get(...)
 # at class-body evaluation time, once.
-_TMP_ROOT = Path(__file__).parent / "_tmp_test_state"
-_TMP_ROOT.mkdir(exist_ok=True)
+#
+# A fresh directory per run, so several pytest processes can run side by side.
+_TMP = tempfile.TemporaryDirectory(prefix="lastmeter-rag-tests-")
+_TMP_ROOT = Path(_TMP.name)
 _DB_PATH = _TMP_ROOT / "rag_test.db"
 _CHROMA_PATH = _TMP_ROOT / "rag_test_chroma"
-
-if _DB_PATH.exists():
-    _DB_PATH.unlink()
 
 os.environ["FLASK_ENV"] = "development"
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB_PATH}"
@@ -35,6 +35,16 @@ os.environ["RAG_CHROMA_DIR"] = str(_CHROMA_PATH)
 # network-dependent, so assertions on answer text would pass or fail by luck.
 # The live-Gemini path is exercised by test_generation.py with an explicit mock.
 os.environ["GEMINI_API_KEY"] = ""
+
+# Likewise no other service, whatever the developer's .env says.
+os.environ["RAG_VECTOR_BACKEND"] = os.environ.get("RAG_TEST_VECTOR_BACKEND", "numpy")
+os.environ["RAG_CHROMA_PREFIX"] = f"test-{os.getpid()}"
+os.environ["RAG_SYNC_IN_BACKGROUND"] = "false"
+os.environ["CHROMA_HOST"] = os.environ.get("RAG_TEST_CHROMA_HOST", "")
+os.environ["COHERE_API_KEY"] = ""
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGSMITH_API_KEY"] = ""
+os.environ["RAG_MIN_SIMILARITY"] = ""
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 

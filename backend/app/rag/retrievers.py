@@ -1,14 +1,13 @@
 """
 Per-route retrieval.
 
-- retrieve_policy            → Index A, pure semantic search (no structured
+- retrieve_policy            → Index A, vectors + keywords (no structured
                                 filters apply to policy text).
-- retrieve_historical         → Index B, hybrid: semantic search + a Chroma
-                                metadata `where` filter built from the
-                                router's extracted filters, then always
-                                intersected with the caller's role scope
-                                (agent → own area only, mirroring
-                                chat_service.py).
+- retrieve_historical         → Index B, vectors + keywords, both restricted
+                                by one `where` filter: the question's area,
+                                agent, decision and dates, always intersected
+                                with the caller's role scope (agent → own
+                                area only, mirroring chat_service.py).
 - build_live_decision_context → No retrieval at all — queries Order/Decision
                                 directly and returns the SHAP breakdown
                                 verbatim, per the "SHAP fed directly into
@@ -26,67 +25,80 @@ import logging
 log = logging.getLogger(__name__)
 
 
+NO_AREA = "(no area assigned)"
+
+
+def area_scope(user) -> str | None:
+    """The one area this user may see, or None for no restriction. An agent
+    without an area gets a value matching nothing: not knowing what they may
+    see must not mean they see everything."""
+    if user is None or user.is_manager:
+        return None
+    return user.area or NO_AREA
+
+
+def _search(collection: str, query: str, k: int, where: dict | None, describe):
+    """(blocks, sources, best similarity) — similarity is None if unknown."""
+    from app.rag.search import HybridRetriever
+
+    docs = HybridRetriever(collection=collection, k=k, where=where).invoke(query)
+    blocks = [f"[{d.metadata['citation']}] {d.page_content}" for d in docs]
+    sources = [{"citation": d.metadata["citation"], "description": describe(d.metadata)} for d in docs]
+    return blocks, sources, docs[0].metadata["best_similarity"] if docs else 0.0
+
+
+def search_policy(query: str, k: int):
+    from app.rag.vectorstore import SOP_COLLECTION
+
+    return _search(
+        SOP_COLLECTION, query, k, None,
+        lambda m: m.get("source_title") or m.get("source", "SOP"),
+    )
+
+
+def _where(filters: dict, user) -> dict | None:
+    """Every condition is applied before ranking, so the top results are drawn
+    from matching records only — never ranked first and filtered down after,
+    which returned nothing whenever the best matches fell outside the filter."""
+    clauses = []
+    area = area_scope(user) or filters.get("area")
+    if area:
+        clauses.append({"area": area})
+    if filters.get("agent_ids"):
+        clauses.append({"agent_id": {"$in": filters["agent_ids"]}})
+    if filters.get("decision"):
+        clauses.append({"decision": filters["decision"]})
+    if filters.get("date_from"):
+        clauses.append({"date_int": {"$gte": date_int(filters["date_from"])}})
+    if filters.get("date_to"):
+        clauses.append({"date_int": {"$lte": date_int(filters["date_to"])}})
+    if not clauses:
+        return None
+    return clauses[0] if len(clauses) == 1 else {"$and": clauses}
+
+
+def date_int(iso_date: str) -> int:
+    """2026-12-24 → 20261224. Chroma only range-compares numbers."""
+    return int(iso_date.replace("-", ""))
+
+
+def search_historical(query: str, filters: dict, k: int, user=None):
+    from app.rag.vectorstore import DECISION_COLLECTION
+
+    if filters.get("agent_ids") == []:  # an agent was named, but doesn't exist
+        return [], [], 0.0
+    return _search(
+        DECISION_COLLECTION, query, k, _where(filters, user),
+        lambda m: f"Order {m.get('order_number', '?')} — {m.get('decision', '?')}",
+    )
+
+
 def retrieve_policy(query: str, k: int) -> tuple[list[str], list[dict]]:
-    from app.rag.vectorstore import get_vectorstore, SOP_COLLECTION
-
-    store = get_vectorstore(SOP_COLLECTION)
-    results = store.similarity_search(query, k=k)
-
-    blocks, sources = [], []
-    for doc in results:
-        citation = doc.metadata.get("citation", "SOP:unknown")
-        blocks.append(f"[{citation}] {doc.page_content}")
-        sources.append({
-            "citation": citation,
-            "description": doc.metadata.get("source_title", doc.metadata.get("source", "SOP")),
-        })
-    return blocks, sources
-
-
-def _apply_role_scope(where: dict, user) -> dict:
-    if user is not None and not user.is_manager and user.area:
-        where = dict(where)
-        where["area"] = user.area
-    return where
+    return search_policy(query, k)[:2]
 
 
 def retrieve_historical(query: str, filters: dict, k: int, user=None) -> tuple[list[str], list[dict]]:
-    from app.rag.vectorstore import get_vectorstore, DECISION_COLLECTION
-
-    where: dict = {}
-    if filters.get("agent_id"):
-        where["agent_id"] = filters["agent_id"]
-    if filters.get("area"):
-        where["area"] = filters["area"]
-    if filters.get("decision"):
-        where["decision"] = filters["decision"]
-    where = _apply_role_scope(where, user)
-
-    # Every key must match. Scoping is applied here, before ranking, so an
-    # agent's results are drawn only from their own area rather than filtered
-    # down afterwards from a pool that included everyone's.
-    store = get_vectorstore(DECISION_COLLECTION)
-    results = store.similarity_search(query, k=k, filter=where or None)
-
-    # Date range is a post-filter: the store only does equality matching.
-    date_from = filters.get("date_from")
-    date_to = filters.get("date_to")
-    if date_from or date_to:
-        results = [
-            d for d in results
-            if (not date_from or d.metadata.get("date", "") >= date_from)
-            and (not date_to or d.metadata.get("date", "") <= date_to)
-        ]
-
-    blocks, sources = [], []
-    for doc in results:
-        citation = doc.metadata.get("citation", "decision_log:unknown")
-        blocks.append(f"[{citation}] {doc.page_content}")
-        sources.append({
-            "citation": citation,
-            "description": f"Order {doc.metadata.get('order_number', '?')} — {doc.metadata.get('decision', '?')}",
-        })
-    return blocks, sources
+    return search_historical(query, filters, k, user)[:2]
 
 
 def build_live_decision_context(filters: dict, user=None) -> tuple[list[str], list[dict]]:
@@ -101,8 +113,8 @@ def build_live_decision_context(filters: dict, user=None) -> tuple[list[str], li
 
     if filters.get("order_number"):
         q = q.filter(Order.order_number == filters["order_number"])
-    if filters.get("agent_id"):
-        q = q.filter(Order.agent_id == filters["agent_id"])
+    if "agent_ids" in filters:
+        q = q.filter(Order.agent_id.in_(filters["agent_ids"]))
     if filters.get("area"):
         q = q.filter(Order.area == filters["area"])
     if filters.get("decision"):
@@ -113,8 +125,9 @@ def build_live_decision_context(filters: dict, user=None) -> tuple[list[str], li
     if filters.get("date_to"):
         q = q.filter(func.date(Decision.created_at) <= filters["date_to"])
 
-    if user is not None and not user.is_manager and user.area:
-        q = q.filter(Order.area == user.area)
+    own_area = area_scope(user)
+    if own_area:
+        q = q.filter(Order.area == own_area)
 
     order = q.order_by(Decision.created_at.desc()).first()
     if not order:

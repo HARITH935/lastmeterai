@@ -1,5 +1,5 @@
 """
-Index B — historical GO/NO-GO decision logs. One Chroma document per
+Index B — historical GO/NO-GO decision logs. One document per
 Decision row, with structured metadata (date, agent_id, area, decision,
 risk_level, order_number) for hybrid semantic + filter retrieval.
 
@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 def _decision_to_document(decision):
     """Build a retrievable Document from a Decision row + its parent Order."""
+    from app.rag.retrievers import date_int
     from app.rag.vectorstore import Document
 
     order = decision.order
@@ -64,6 +65,7 @@ def _decision_to_document(decision):
             "decision": decision.decision.value,
             "risk_level": decision.risk_level.value,
             "date": decision.created_at.date().isoformat(),
+            "date_int": date_int(decision.created_at.date().isoformat()),
             "citation": f"decision_log:{decision.id}",
         },
     )
@@ -74,8 +76,13 @@ def upsert_decision(decision) -> None:
     Decision row is created, so Index B stays current without a full
     reindex. Silently no-ops on any embedding/index failure so it can never
     break the actual GO/NO-GO prediction pipeline."""
+    from app.rag.service import is_syncing
     from app.rag.vectorstore import get_vectorstore, DECISION_COLLECTION
 
+    if is_syncing():
+        # Would queue behind the sync for the embedding rate limit and hold up
+        # whoever is saving the decision. The next sync picks it up.
+        return
     try:
         store = get_vectorstore(DECISION_COLLECTION)
         doc = _decision_to_document(decision)
@@ -84,41 +91,48 @@ def upsert_decision(decision) -> None:
         log.warning("Could not index decision %s into RAG Index B: %s", decision.id, exc)
 
 
-def reindex_all(batch_size: int = 200) -> int:
-    """Full backfill of Index B from every Decision row currently in the
-    database. Returns the number of decisions indexed."""
-    from app.models import Decision
+def _current_documents() -> tuple[list, list[str]]:
+    """Documents and ids for every decision that belongs in the index.
+
+    Newest first, capped. With API embeddings the cost of building the index
+    scales with the row count — at the free tier's ~90 texts/minute an
+    unbounded backfill would eventually take longer than anyone will wait for
+    their first answer. Questions are mostly about recent patterns, so older
+    rows earn their keep least. RAG_MAX_INDEXED_DECISIONS=0 indexes everything.
+    """
+    from sqlalchemy.orm import joinedload
+
+    from app.config import Config
+    from app.models import Decision, Order
+
+    query = Decision.query.options(
+        joinedload(Decision.order).joinedload(Order.agent)
+    ).order_by(Decision.id.desc())
+    if Config.RAG_MAX_INDEXED_DECISIONS:
+        query = query.limit(Config.RAG_MAX_INDEXED_DECISIONS)
+    decisions = query.all()
+    return [_decision_to_document(d) for d in decisions], [f"decision-{d.id}" for d in decisions]
+
+
+def sync() -> int:
+    """Bring Index B in line with the database: embed new and changed
+    decisions, drop ones that were deleted or aged out."""
+    from app.rag.vectorstore import get_vectorstore, sync_collection, DECISION_COLLECTION
+
+    return sync_collection(get_vectorstore(DECISION_COLLECTION), *_current_documents())
+
+
+def reindex_all() -> int:
+    """Full rebuild of Index B. Returns the number of decisions indexed."""
     from app.rag.vectorstore import get_vectorstore, DECISION_COLLECTION
 
     store = get_vectorstore(DECISION_COLLECTION)
+    existing = store.get()["ids"]
+    if existing:
+        store.delete(ids=existing)
+    docs, ids = _current_documents()
+    if docs:
+        store.add_documents(docs, ids=ids)
 
-    existing = store.get()
-    if existing and existing.get("ids"):
-        store.delete(ids=existing["ids"])
-
-    # Newest first, capped. Without a persistent disk the index is rebuilt on
-    # every cold start, and with API embeddings that cost scales with the row
-    # count — at the free tier's ~90 texts/minute an unbounded backfill would
-    # eventually take longer than anyone will wait for their first answer.
-    # Historical questions are about recent patterns, so older rows earn their
-    # keep least. Set RAG_MAX_INDEXED_DECISIONS=0 to index everything.
-    from app.config import Config
-
-    total = 0
-    query = Decision.query.order_by(Decision.id.desc())
-    if Config.RAG_MAX_INDEXED_DECISIONS:
-        query = query.limit(Config.RAG_MAX_INDEXED_DECISIONS)
-    batch_docs, batch_ids = [], []
-    for decision in query.yield_per(batch_size):
-        batch_docs.append(_decision_to_document(decision))
-        batch_ids.append(f"decision-{decision.id}")
-        if len(batch_docs) >= batch_size:
-            store.add_documents(batch_docs, ids=batch_ids)
-            total += len(batch_docs)
-            batch_docs, batch_ids = [], []
-    if batch_docs:
-        store.add_documents(batch_docs, ids=batch_ids)
-        total += len(batch_docs)
-
-    log.info("Index B (decision_log) rebuilt: %d decisions.", total)
-    return total
+    log.info("Index B (decision_log) rebuilt: %d decisions.", len(docs))
+    return len(docs)

@@ -117,7 +117,7 @@ def run():
 
         # ── 3. area_risk ───────────────────────────────────────────────────────
         print("\n── 3. area_risk ──")
-        r = post_msg(mgr_token, "Which area has the most delivery failures today?", SESSION)
+        r = post_msg(mgr_token, "Which zones are high risk?", SESSION)
         check("area_risk → 200", r.status_code == 200, r.data[:200])
         d = r.get_json() or {}
         check("intent == area_risk", d.get("intent") == "area_risk",
@@ -337,7 +337,7 @@ def run():
                   f"got {reply_text!r}")
 
             # Intent 2: area_risk
-            r = post_msg(mgr_token, "Which area has the most delivery failures today?",
+            r = post_msg(mgr_token, "Which zones are high risk?",
                          "test-session-fallback")
             check("forced-fail area_risk → 200", r.status_code == 200, r.data[:200])
             d = r.get_json() or {}

@@ -157,6 +157,37 @@ _CONTEXT_FETCHERS = {
 
 # ── Main handler ───────────────────────────────────────────────────────────────
 
+# These read from sources the numbers queries don't have.
+_KEEPS_OWN_REPLY = (ChatIntent.EARNINGS_QUERY, ChatIntent.WEATHER_QUERY)
+
+
+def _is_numbers_question(message_text: str) -> bool:
+    """Counts and rankings go to RAG's SQL queries whatever the intent, so this
+    chat and the dashboard assistant never give two answers to one question."""
+    from app.rag import analytics
+    from app.rag.router import extract_filters
+
+    return analytics.parse(message_text, extract_filters(message_text)) is not None
+
+
+def _recent_turns(user, session_id: str, before_id: int) -> list[dict]:
+    """The last few messages of this user's session, oldest first."""
+    from app.rag.rewrite import MAX_TURNS, clean_history
+
+    rows = (
+        ChatHistory.query
+        .filter(
+            ChatHistory.user_id == user.id,
+            ChatHistory.session_id == session_id,
+            ChatHistory.id < before_id,
+        )
+        .order_by(ChatHistory.id.desc())
+        .limit(MAX_TURNS)
+        .all()
+    )
+    return clean_history([{"role": r.role.value, "text": r.message} for r in reversed(rows)])
+
+
 def handle_chat_message(user, message_text: str, session_id: str | None = None) -> dict:
     """
     Process one chat message.
@@ -200,6 +231,9 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
         effective_intent = raw_intent
         threshold_applied = False
 
+    if effective_intent not in _KEEPS_OWN_REPLY and _is_numbers_question(message_text):
+        effective_intent = ChatIntent.GENERAL
+
     # 2. Persist user message
     user_row = ChatHistory(
         user_id=user.id,
@@ -210,7 +244,9 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
         session_id=session_id,
     )
     db.session.add(user_row)
-    db.session.flush()  # assign .id without committing yet
+    # Committed before the reply is generated, which can take many seconds: an
+    # open write would lock every other request out of SQLite meanwhile.
+    db.session.commit()
 
     # 3. Fetch context data
     fetcher = _CONTEXT_FETCHERS.get(effective_intent, _ctx_general)
@@ -227,7 +263,7 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
     user_role = "manager" if user.is_manager else "agent"
     if effective_intent == ChatIntent.GENERAL:
         from app.rag.service import answer_query
-        rag_result = answer_query(user, message_text)
+        rag_result = answer_query(user, message_text, _recent_turns(user, session_id, user_row.id))
         reply = rag_result["answer"]
         gemini_tokens = rag_result["tokens_used"]
         context_data = {

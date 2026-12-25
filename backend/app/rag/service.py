@@ -1,154 +1,303 @@
 """
 RAG orchestrator — public entrypoint for the /api/rag/query route.
 
-Pipeline: route → retrieve (per-route) → rerank → grounded generate →
-return {answer, sources, route, filters_applied}.
+A LangChain pipeline, one step per function below:
 
-Lazy-indexes on first use: since Render's web service has no persistent
-disk, the Chroma collections don't survive a restart, so rather than
-requiring a manual reindex after every deploy, this checks each collection's
-count() and rebuilds it automatically the first time it's queried after a
-cold start. Subsequent queries in the same running instance reuse the
-already-built index.
+    rewrite → route → (analytics | retrieve → rank) → generate
+
+Each step takes and returns the same state dict, and each is its own span in
+LangSmith. A step that settles the answer sets `answer`, and later steps pass
+it through untouched.
+
+The indexes are synced in the background, on first use and every few minutes
+after: Render has no
+persistent disk, so the numpy index starts empty after a restart, and either
+backend can miss a decision whose incremental upsert failed.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
+import time
+from types import SimpleNamespace
 
-from app.rag.router import QueryRoute, classify, extract_filters
+from langchain_core.runnables import RunnableLambda
+
+from app.rag.router import QueryRoute, classify, extract_filters, resolve_agent
 
 log = logging.getLogger(__name__)
 
+ANALYTICS_ROUTE = "analytics"
 
-def _ensure_indexed() -> None:
-    from app.rag.vectorstore import collection_count, SOP_COLLECTION, DECISION_COLLECTION
+_SYNC_INTERVAL = 300
+_synced_at: float | None = None
+_sync_lock = threading.Lock()
+
+_STILL_INDEXING = (
+    "Note: past decisions are still being indexed after a restart, so this may "
+    "be incomplete. Try again in a few minutes."
+)
+
+# Filters that already restrict history to relevant records, so a low text
+# similarity ("anything in Adyar yesterday?") says nothing about relevance.
+_NARROWING = ("area", "agent_ids", "date_from", "order_number")
+
+
+def is_syncing() -> bool:
+    return _sync_lock.locked()
+
+
+def _sync(app) -> None:
+    """Refresh both indexes. The caller holds _sync_lock; this releases it."""
+    global _synced_at
     from app.rag import sop_loader, decision_indexer
 
-    if collection_count(SOP_COLLECTION) == 0:
-        sop_loader.reindex()
+    try:
+        with app.app_context():
+            sop_loader.sync()
+            decision_indexer.sync()
+    except Exception as exc:
+        log.warning("Index sync failed (%s) — searching what is already indexed.", exc)
+    finally:
+        _synced_at = time.monotonic()
+        _sync_lock.release()
 
-    # Checking against 0 alone isn't enough for decisions: the incremental
-    # upsert hook (decision_service.py) creates the Chroma collection the
-    # first time ANY single decision is saved, which makes count() nonzero
-    # while still missing every decision that existed before that moment —
-    # a silently incomplete index that looks "already built" forever after.
-    # Comparing against the real DB row count catches that partial state.
-    # Compared against the *capped* expectation, not the raw row count: the
-    # backfill only indexes the newest RAG_MAX_INDEXED_DECISIONS rows, so once
-    # the table grows past the cap a raw comparison would never be satisfied
-    # and every single query would trigger a full rebuild.
+
+def _ensure_indexed() -> None:
+    """Start a sync if one is due, without making the question wait for it.
+
+    Embedding every decision takes minutes at the API's rate limit. Until it
+    finishes, questions search what is indexed so far. Only the handful of
+    policy chunks is waited for, so there is always something to search. The
+    lock keeps two questions from embedding the same records twice.
+    """
+    from flask import current_app
+
     from app.config import Config
-    from app.models import Decision
+    from app.rag import sop_loader
+    from app.rag.vectorstore import collection_count, SOP_COLLECTION
 
-    expected = Decision.query.count()
-    if Config.RAG_MAX_INDEXED_DECISIONS:
-        expected = min(expected, Config.RAG_MAX_INDEXED_DECISIONS)
-    if collection_count(DECISION_COLLECTION) < expected:
-        decision_indexer.reindex_all()
+    due = _synced_at is None or time.monotonic() - _synced_at >= _SYNC_INTERVAL
+    if due and _sync_lock.acquire(blocking=False):
+        app = current_app._get_current_object()
+        if Config.RAG_SYNC_IN_BACKGROUND:
+            threading.Thread(target=_sync, args=(app,), daemon=True).start()
+        else:
+            _sync(app)
+    if collection_count(SOP_COLLECTION) == 0:
+        sop_loader.sync()
 
 
-def answer_query(user, query: str) -> dict:
+# ── steps ────────────────────────────────────────────────────────────────────
+
+def _rewrite(state: dict) -> dict:
+    from app.rag.rewrite import rewrite
+
+    question, inherit_from = rewrite(state["query"], state["history"])
+    return {**state, "question": question, "inherit_from": inherit_from}
+
+
+def _route(state: dict) -> dict:
+    from app.rag import analytics
+
+    question, earlier = state["question"], state["inherit_from"]
+    filters = extract_filters(question)
+    if earlier:
+        inherited = extract_filters(earlier)
+        if filters.get("agent_id") or filters.get("agent_name"):
+            inherited.pop("agent_id", None)
+            inherited.pop("agent_name", None)
+        filters = {**inherited, **filters}
+
+    filters = resolve_agent(question, filters)
+    if earlier and "agent_ids" not in filters:
+        filters = resolve_agent(earlier, filters)
+    plan = analytics.parse(question, filters)
+    if plan is None and earlier:
+        plan = analytics.parse(earlier, filters)
+    route = ANALYTICS_ROUTE if plan else classify(question, filters).value
+    return {**state, "filters": filters, "route": route, "plan": plan}
+
+
+def _analytics(state: dict) -> dict:
+    from app.rag import analytics
+    from app.rag.retrievers import area_scope
+
+    if state["plan"] is None:
+        return state
+    answer, sources = analytics.answer(state["plan"], state["filters"], state["viewer"])
+    asked, own = state["filters"].get("area"), area_scope(state["viewer"])
+    if own and asked and asked != own:
+        answer = f"You can only see your own area, so this covers {own} and not {asked}.\n\n{answer}"
+    return {**state, "answer": answer, "sources": sources}
+
+
+def _retrieve(state: dict) -> dict:
+    """Collect candidate blocks. A named order answers from its own stored
+    record; everything else searches both indexes, because the wording can't
+    reliably say which one holds the answer."""
+    if state.get("answer"):
+        return state
+    from app.config import Config
+    from app.rag import reranker, search
+    from app.rag.generation import _NO_CONTEXT_REFUSAL
+    from app.rag.retrievers import build_live_decision_context, search_historical, search_policy
+
+    question, filters, viewer = state["question"], state["filters"], state["viewer"]
+    missing_order = None
+    if state["route"] == QueryRoute.LIVE_DECISION_EXPLANATION.value and filters.get("order_number"):
+        blocks, sources = build_live_decision_context(filters, viewer)
+        if blocks:
+            return {**state, "blocks": blocks, "sources": sources}
+        missing_order = filters["order_number"]
+
+    _ensure_indexed()
+    # Only the first sync since startup: later ones refresh a complete index.
+    state = {**state, "still_indexing": _synced_at is None and is_syncing()}
+    # A reranker can sort a wider pool; without one, extra candidates are noise.
+    k = Config.RAG_TOP_K * 2 if reranker.is_enabled() else Config.RAG_TOP_K
+    p_blocks, p_sources, p_best = search_policy(question, k)
+    h_blocks, h_sources, h_best = search_historical(question, filters, k, viewer)
+
+    narrowed = h_blocks and any(filters.get(key) for key in _NARROWING)
+    known = [s for s in (p_best, h_best) if s is not None]
+    if known and not narrowed and max(known) < search.min_similarity():
+        return {**state, "answer": _NO_CONTEXT_REFUSAL, "sources": []}
+
+    return {
+        **state,
+        "missing_order": missing_order,
+        "blocks": p_blocks + h_blocks,
+        "sources": p_sources + h_sources,
+        "policy_count": len(p_blocks),
+    }
+
+
+def _rank(state: dict) -> dict:
+    """Cut the candidates down to what the model will read."""
+    if state.get("answer") or "policy_count" not in state:
+        return state
+    from app.config import Config
+    from app.rag.reranker import rerank
+
+    blocks, sources, top_k = state["blocks"], state["sources"], Config.RAG_TOP_K
+    ranked = rerank(state["question"], blocks, sources, top_k)
+    if ranked is None:
+        # Truncating the combined list would hand every slot to policy docs,
+        # which come first. Split the budget so both sources reach the model.
+        half, split = max(1, top_k // 2), state["policy_count"]
+        keep = [*range(min(half, split)), *range(split, min(split + half, len(blocks)))]
+        ranked = [blocks[i] for i in keep], [sources[i] for i in keep]
+    return {**state, "blocks": ranked[0], "sources": ranked[1]}
+
+
+def _missing_order_answer(state: dict) -> str:
+    """Without this, someone asking about an order outside their area gets a
+    confident answer about a different order, with nothing saying so.
+
+    The related records are listed, not synthesized: asking the model about an
+    order that isn't there, over *other* orders, produces either a second
+    refusal or prose about the wrong order."""
+    from app.rag.generation import _fallback_answer
+
+    order = state["missing_order"]
+    is_agent = not state["viewer"].is_manager
+    notice = (
+        f"I don't have a decision record for {order} that you can "
+        f"access — it may not exist, or it may be outside your area."
+        if is_agent
+        else f"I couldn't find a decision record for {order}."
+    )
+    if not state["sources"]:
+        return notice
+    heading = "Related decisions from your area:" if is_agent else "Related decisions:"
+    return f"{notice}\n\n{heading}\n\n{_fallback_answer(state['blocks'], state['sources'], lead_in=False)}"
+
+
+def _plan_from_database(state: dict) -> dict | None:
+    from app.rag import planner
+
+    found = planner.plan(state["question"])
+    if not found:
+        return None
+    plan, decision = found
+    filters = {**state["filters"], **({"decision": decision} if decision else {})}
+    return _analytics({**state, "plan": plan, "filters": filters, "route": ANALYTICS_ROUTE})
+
+
+def _generate(state: dict) -> dict:
+    if state.get("answer"):
+        return state
+    if state.get("missing_order"):
+        return {**state, "answer": _missing_order_answer(state)}
+    from app.rag.generation import _NO_CONTEXT_REFUSAL, cited_sources, generate_answer
+
+    answer, tokens = generate_answer(state["question"], state["blocks"], state["sources"])
+    if answer == _NO_CONTEXT_REFUSAL:
+        # The text sources don't hold it, but the database might.
+        planned = _plan_from_database(state)
+        if planned:
+            return {**planned, "tokens_used": tokens}
+    # Listing sources under "I don't know" would suggest they held the answer.
+    sources = [] if answer == _NO_CONTEXT_REFUSAL else cited_sources(answer, state["sources"])
+    used_history = not sources or any(s["citation"].startswith("decision_log:") for s in sources)
+    if state.get("still_indexing") and used_history:
+        answer = f"{answer}\n\n{_STILL_INDEXING}"
+    return {**state, "answer": answer, "tokens_used": tokens, "sources": sources}
+
+
+def _step(fn, name: str):
+    return RunnableLambda(fn).with_config(run_name=name)
+
+
+_pipeline = (
+    _step(_rewrite, "rewrite")
+    | _step(_route, "route")
+    | _step(_analytics, "analytics")
+    | _step(_retrieve, "retrieve")
+    | _step(_rank, "rank")
+    | _step(_generate, "generate")
+).with_config(run_name="rag")
+
+
+def answer_query(user, query: str, history: list[dict] | None = None) -> dict:
     """
     Parameters
     ----------
-    user  : authenticated User ORM object (role-scopes historical/live retrieval)
-    query : raw natural-language question
+    user    : authenticated User ORM object (role-scopes everything retrieved)
+    query   : raw natural-language question
+    history : earlier turns, oldest first, as {"role", "text"} — used only to
+              make sense of follow-up questions
 
     Returns
     -------
     dict with keys: answer, route, filters_applied, sources, tokens_used
     """
-    from app.config import Config
+    from app.rag.tracing import trace_context
 
-    filters = extract_filters(query)
-    route = classify(query, filters)
-
-    # Set when the user named a specific order that produced no record, so the
-    # answer can say so instead of silently answering about different orders.
-    unavailable_order = None
-
+    # Only what scoping needs, so the ORM user never travels through the chain.
+    viewer = SimpleNamespace(
+        is_manager=user is None or user.is_manager, area=getattr(user, "area", None)
+    )
+    state = {"query": query, "history": history or [], "viewer": viewer}
     try:
-        blocks, sources = [], []
-
-        # One concrete order with a stored decision is the only case worth
-        # answering from a single source: the SHAP breakdown for that exact
-        # record is the answer, and nothing else competes with it.
-        if route == QueryRoute.LIVE_DECISION_EXPLANATION and filters.get("order_number"):
-            from app.rag.retrievers import build_live_decision_context
-            blocks, sources = build_live_decision_context(filters, user)
-            if not blocks:
-                unavailable_order = filters.get("order_number")
-
-        if not blocks:
-            # Otherwise search BOTH indexes and let the reranker choose.
-            # Routing used to be a hard switch, so any misroute guaranteed a
-            # refusal: the keyword lists can't cover real phrasing, and the
-            # policy answer simply isn't in the decision log (or vice versa).
-            # Measured on 21 realistic questions, this took the share whose
-            # answering source actually reached the model from 15 to 20.
-            _ensure_indexed()
-            from app.rag.retrievers import retrieve_policy, retrieve_historical
-            p_blocks, p_sources = retrieve_policy(query, Config.RAG_TOP_K)
-            h_blocks, h_sources = retrieve_historical(query, filters, Config.RAG_TOP_K, user)
-
-            if Config.RAG_RERANK_ENABLED:
-                # Let the cross-encoder allocate all the slots.
-                blocks, sources = p_blocks + h_blocks, p_sources + h_sources
-            else:
-                # Without a reranker, concatenating and truncating would hand
-                # every slot to whichever list came first — all policy docs,
-                # no decisions. Split the budget instead, so both sources
-                # reach the model. Scored identically (20/21) to reranking.
-                half = max(1, Config.RAG_TOP_K // 2)
-                blocks = p_blocks[:half] + h_blocks[:half]
-                sources = p_sources[:half] + h_sources[:half]
+        with trace_context():
+            state = _pipeline.invoke(state)
     except Exception as exc:
-        log.warning("RAG retrieval failed for route %s: %s", route.value, exc)
+        log.warning("RAG pipeline failed: %s", exc, exc_info=True)
+        filters = extract_filters(query)
         return {
             "answer": "Search is temporarily unavailable — please try again shortly.",
-            "route": route.value,
+            "route": classify(query, filters).value,
             "filters_applied": filters,
             "sources": [],
             "tokens_used": None,
         }
-
-    from app.rag.reranker import rerank
-    blocks, sources = rerank(query, blocks, sources, top_n=Config.RAG_TOP_K)
-
-
-    # The historical fallback above searches on everything *except* the order
-    # number, so without this an agent asking about an order outside their area
-    # gets a confident answer about a different order, with nothing saying so.
-    if unavailable_order:
-        is_agent = user is not None and not user.is_manager
-        notice = (
-            f"I don't have a decision record for {unavailable_order} that you can "
-            f"access — it may not exist, or it may be outside your area."
-            if is_agent
-            else f"I couldn't find a decision record for {unavailable_order}."
-        )
-        if not sources:
-            answer, tokens_used = notice, None
-        else:
-            # Deliberately not synthesized. The question names an order that
-            # isn't there, so asking the model to answer it over *other* orders
-            # produces either a second refusal (contradicting the heading right
-            # above it) or prose about the wrong order — the exact confusion
-            # this notice exists to prevent. Listing them plainly is honest,
-            # and costs no generation quota.
-            from app.rag.generation import _fallback_answer
-            heading = "Related decisions from your area:" if is_agent else "Related decisions:"
-            answer = f"{notice}\n\n{heading}\n\n{_fallback_answer(blocks, sources, lead_in=False)}"
-            tokens_used = None
-    else:
-        from app.rag.generation import generate_answer
-        answer, tokens_used = generate_answer(query, blocks, sources)
-
     return {
-        "answer": answer,
-        "route": route.value,
-        "filters_applied": filters,
-        "sources": sources,
-        "tokens_used": tokens_used,
+        "answer": state["answer"],
+        "route": state["route"],
+        "filters_applied": state["filters"],
+        "sources": state["sources"],
+        "tokens_used": state.get("tokens_used"),
     }

@@ -12,8 +12,10 @@ context-driven instead).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+from collections import OrderedDict
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +24,10 @@ _NO_CONTEXT_REFUSAL = (
     "that confidently. Try rephrasing with a specific order number, agent, area, "
     "or date range."
 )
+
+# A fixed token, so a refusal can be told apart from an answer that merely
+# forgot its citations.
+_REFUSAL_TOKEN = "NOT_ENOUGH_INFORMATION"
 
 _SYSTEM_INSTRUCTIONS = (
     "You are the LastMeter AI operations assistant. Answer ONLY using the "
@@ -33,7 +39,7 @@ _SYSTEM_INSTRUCTIONS = (
     "2. Do not invent, assume, or use outside knowledge not present in the "
     "context blocks below.\n"
     "3. If the context blocks do not contain enough information to answer the "
-    "question, say so explicitly and do not guess.\n"
+    f"question, reply with exactly {_REFUSAL_TOKEN} and nothing else.\n"
     "4. Keep the answer to 3-6 sentences unless the question needs a list."
 )
 
@@ -131,6 +137,56 @@ def _fallback_answer(context_blocks: list[str], sources: list[dict], lead_in: bo
     return f"{lead}\n\n{body}" if lead_in else body
 
 
+_CITATION_GROUP_RE = re.compile(r"\s*\[([^\]]*(?:SOP:|decision_log:)[^\]]*)\]")
+
+
+def verify_citations(answer: str, sources: list[dict]) -> str | None:
+    """Strip citations to anything that wasn't retrieved. None when no genuine
+    citation is left, meaning nothing ties the answer to the sources."""
+    known = {s["citation"] for s in sources}
+    kept_any = False
+
+    def check(match: re.Match) -> str:
+        nonlocal kept_any
+        cited = [c.strip() for c in re.split(r"[,;]", match.group(1))]
+        genuine = [c for c in cited if c in known]
+        if not genuine:
+            return ""
+        kept_any = True
+        return " " + " ".join(f"[{c}]" for c in genuine)
+
+    checked = _CITATION_GROUP_RE.sub(check, answer).strip()
+    return checked if kept_any else None
+
+
+def cited_sources(answer: str, sources: list[dict]) -> list[dict]:
+    """Only the sources the answer cites; all of them if it cites none."""
+    return [s for s in sources if f"[{s['citation']}]" in answer] or sources
+
+
+# Keyed on the full prompt, which contains the retrieved records. Two users who
+# may see different records therefore never share an entry, and changed data
+# misses the cache by itself — there is nothing to scope or invalidate.
+_CACHE_SIZE = 256
+_answers: OrderedDict[str, str] = OrderedDict()
+
+
+def cached_call(prompt: str, api_key: str) -> tuple[str, int | None]:
+    """Gemini, reusing the reply to an identical prompt: the free tier allows
+    20 calls a day. A cached reply used no tokens, so it reports 0."""
+    from app.services.gemini_service import _call_gemini
+
+    key = hashlib.sha256(prompt.encode()).hexdigest()
+    if key in _answers:
+        _answers.move_to_end(key)
+        return _answers[key], 0
+    reply, tokens = _call_gemini(prompt, api_key)
+    _answers[key] = reply
+    if len(_answers) > _CACHE_SIZE:
+        _answers.popitem(last=False)
+    return reply, tokens
+
+
 def generate_answer(query: str, context_blocks: list[str], sources: list[dict]) -> tuple[str, int | None]:
     """
     Returns (answer_text, tokens_used). tokens_used is None on the fallback
@@ -141,7 +197,7 @@ def generate_answer(query: str, context_blocks: list[str], sources: list[dict]) 
     if not context_blocks:
         return _NO_CONTEXT_REFUSAL, None
 
-    from app.services.gemini_service import _get_api_key, _call_gemini
+    from app.services.gemini_service import _get_api_key
 
     api_key = _get_api_key()
     if not api_key:
@@ -150,7 +206,13 @@ def generate_answer(query: str, context_blocks: list[str], sources: list[dict]) 
 
     prompt = _build_prompt(query, context_blocks)
     try:
-        answer, tokens_used = _call_gemini(prompt, api_key)
+        answer, tokens_used = cached_call(prompt, api_key)
+        if _REFUSAL_TOKEN in answer:
+            return _NO_CONTEXT_REFUSAL, tokens_used
+        answer = verify_citations(answer, sources)
+        if answer is None:
+            log.warning("Gemini's answer cited nothing it was given — showing the sources instead.")
+            return _fallback_answer(context_blocks, sources), tokens_used
         return answer, tokens_used
     except Exception as exc:
         log.warning("Gemini call failed (%s) — using fallback RAG answer.", exc)
