@@ -185,7 +185,7 @@ function DashboardContent({ data, accessToken }: { data: DashboardResponse; acce
 
   const srData = trends.success_rate_over_time.map(d => ({
     date: fmtDate(d.date),
-    value: toPercent(d.success_rate),
+    value: d.success_rate === null ? null : toPercent(d.success_rate),
   }))
 
   const revData = trends.revenue_by_day.map(d => ({
@@ -249,29 +249,34 @@ function DashboardContent({ data, accessToken }: { data: DashboardResponse; acce
         {/* Charts row 1 */}
         <div className={styles.chartsGrid}>
           <ChartCard title="Delivery Success Rate (last 7 days)">
-            <ResponsiveContainer width="100%" height={220}>
-              <LineChart data={srData} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-                <CartesianGrid strokeDasharray="0" stroke={c.grid} vertical={false} />
-                <XAxis dataKey="date" tick={{ fontSize: 11, fill: c.tick }} axisLine={{ stroke: c.grid }} tickLine={false} />
-                <YAxis
-                  domain={[0, 100]}
-                  tickFormatter={v => `${v}%`}
-                  tick={{ fontSize: 11, fill: c.tick }}
-                  width={40}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip formatter={(v: unknown) => [`${v}%`, 'Success Rate']} contentStyle={tooltipStyle} />
-                <Line
-                  type="monotone"
-                  dataKey="value"
-                  stroke={c.go}
-                  strokeWidth={2}
-                  dot={false}
-                  activeDot={{ r: 4, fill: c.go, stroke: c.tooltipBg, strokeWidth: 2 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+            {srData.some(d => d.value !== null) ? (
+              <ResponsiveContainer width="100%" height={220}>
+                <LineChart data={srData} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+                  <CartesianGrid strokeDasharray="0" stroke={c.grid} vertical={false} />
+                  <XAxis dataKey="date" tick={{ fontSize: 11, fill: c.tick }} axisLine={{ stroke: c.grid }} tickLine={false} />
+                  <YAxis
+                    domain={[0, 100]}
+                    tickFormatter={v => `${v}%`}
+                    tick={{ fontSize: 11, fill: c.tick }}
+                    width={40}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip formatter={(v: unknown) => [`${v}%`, 'Success Rate']} contentStyle={tooltipStyle} />
+                  <Line
+                    type="monotone"
+                    dataKey="value"
+                    stroke={c.go}
+                    strokeWidth={2}
+                    // Shown so a day between two blank ones, which has no line, is still visible.
+                    dot={{ r: 3, fill: c.go, strokeWidth: 0 }}
+                    activeDot={{ r: 4, fill: c.go, stroke: c.tooltipBg, strokeWidth: 2 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            ) : (
+              <p className={styles.chartEmpty}>No finished deliveries in the last 7 days.</p>
+            )}
           </ChartCard>
 
           <ChartCard title="Revenue by Day (₹, last 7 days)">

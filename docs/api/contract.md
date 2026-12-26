@@ -1130,13 +1130,13 @@ For failed or postponed:
   },
   "trends": {
     "success_rate_over_time": [
-      { "date": "2026-06-18", "rate": 0.82 },
-      { "date": "2026-06-19", "rate": 0.85 },
-      { "date": "2026-06-20", "rate": 0.88 },
-      { "date": "2026-06-21", "rate": 0.91 },
-      { "date": "2026-06-22", "rate": 0.87 },
-      { "date": "2026-06-23", "rate": 0.90 },
-      { "date": "2026-06-24", "rate": 0.86 }
+      { "date": "2026-06-18", "success_rate": 0.82 },
+      { "date": "2026-06-19", "success_rate": 0.85 },
+      { "date": "2026-06-20", "success_rate": 0.88 },
+      { "date": "2026-06-21", "success_rate": 0.91 },
+      { "date": "2026-06-22", "success_rate": 0.87 },
+      { "date": "2026-06-23", "success_rate": 0.90 },
+      { "date": "2026-06-24", "success_rate": null }
     ],
     "failure_rate_by_area": [
       { "area": "Anna Nagar", "failure_rate": 0.10 },
@@ -1157,6 +1157,9 @@ For failed or postponed:
   }
 }
 ```
+
+`success_rate` is delivered ÷ (delivered + failed) for orders placed that day, and
+`null` when none of them has finished yet.
 
 **Error responses:**
 | Status | `error` | Trigger |

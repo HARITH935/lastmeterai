@@ -13,7 +13,8 @@ export interface DashboardCards {
 export interface DashboardResponse {
   cards: DashboardCards
   trends: {
-    success_rate_over_time: { date: string; success_rate: number }[]
+    /** Delivered out of finished orders; null on a day with none finished yet. */
+    success_rate_over_time: { date: string; success_rate: number | null }[]
     failure_rate_by_area: { area: string; failure_rate: number }[]
     revenue_by_day: { date: string; revenue: number }[]
   }

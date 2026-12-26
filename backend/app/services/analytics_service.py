@@ -200,23 +200,24 @@ def get_dashboard() -> dict:
         .scalar() or 0
     )
 
-    # ── Trend: success_rate_over_time (7 days, based on GO/NO-GO decisions) ──
+    # ── Trend: success_rate_over_time (7 days) ───────────────────────────────
+    # Delivered out of finished orders, by the day they were placed: the same
+    # measure the assistant gives. None on a day with nothing finished yet,
+    # since 0% would read as every delivery having failed.
     sr_rows = (
         db.session.query(
-            func.date(Decision.created_at).label("day"),
-            func.sum(case((Decision.decision == DecisionType.GO, 1), else_=0)).label("go"),
-            func.count(Decision.id).label("total"),
+            func.date(Order.created_at).label("day"),
+            func.sum(case((Order.status == OrderStatus.DELIVERED, 1), else_=0)).label("delivered"),
+            func.count(Order.id).label("finished"),
         )
-        .filter(Decision.created_at >= seven_days_ago)
-        .group_by(func.date(Decision.created_at))
+        .filter(Order.created_at >= seven_days_ago)
+        .filter(Order.status.in_([OrderStatus.DELIVERED, OrderStatus.FAILED]))
+        .group_by(func.date(Order.created_at))
         .all()
     )
-    sr_map = {
-        str(r.day): round(r.go / r.total, 4) if r.total else 0.0
-        for r in sr_rows
-    }
+    sr_map = {str(r.day): round(r.delivered / r.finished, 4) for r in sr_rows}
     success_rate_over_time = [
-        {"date": str(today_date - timedelta(days=i)), "success_rate": sr_map.get(str(today_date - timedelta(days=i)), 0.0)}
+        {"date": str(today_date - timedelta(days=i)), "success_rate": sr_map.get(str(today_date - timedelta(days=i)))}
         for i in range(6, -1, -1)
     ]
 

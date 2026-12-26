@@ -29,6 +29,7 @@ logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(mes
 
 from app import create_app
 from app.extensions import limiter
+from app.models.order import Order, OrderStatus
 from app.services.analytics_service import AREAS
 
 app = create_app("development")
@@ -93,6 +94,22 @@ def run():
         if srot:
             check("success_rate_over_time items have date+success_rate keys",
                   all("date" in item and "success_rate" in item for item in srot))
+            # Compared with the orders themselves: this once charted the share of
+            # AI GO decisions, showing 100% on a day when most deliveries failed.
+            with app.app_context():
+                finished: dict[str, list[bool]] = {}
+                for o in Order.query.filter(Order.status.in_([OrderStatus.DELIVERED, OrderStatus.FAILED])):
+                    finished.setdefault(o.created_at.date().isoformat(), []).append(o.status == OrderStatus.DELIVERED)
+            expected = {
+                item["date"]: round(sum(finished[item["date"]]) / len(finished[item["date"]]), 4)
+                if item["date"] in finished else None
+                for item in srot
+            }
+            check("success_rate_over_time is delivered / (delivered + failed), None if nothing finished",
+                  {item["date"]: item["success_rate"] for item in srot} == expected,
+                  f"got {srot}, expected {expected}")
+            check("some day in the last 7 has a success rate",
+                  any(item["success_rate"] is not None for item in srot), str(srot))
         if frba:
             check("failure_rate_by_area items have area+failure_rate keys",
                   all("area" in item and "failure_rate" in item for item in frba))
