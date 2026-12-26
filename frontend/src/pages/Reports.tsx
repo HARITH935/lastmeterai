@@ -298,7 +298,7 @@ function ReportsContent({ data, period }: { data: ReportData; period: Period }) 
           </ResponsiveContainer>
         </ChartCard>
 
-        <ChartCard title={`Weather — Daily Success Rate (${periodLabel})`}>
+        <ChartCard title={`Weather — Predicted Success Rate (${periodLabel})`}>
           {weatherChart.length > 1 ? (
             <ResponsiveContainer width="100%" height={220}>
               <LineChart data={weatherChart} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
@@ -312,7 +312,7 @@ function ReportsContent({ data, period }: { data: ReportData; period: Period }) 
                   axisLine={false}
                   tickLine={false}
                 />
-                <Tooltip formatter={(v: unknown) => [`${v}%`, 'Success Rate']} contentStyle={tooltipStyle} />
+                <Tooltip formatter={(v: unknown) => [`${v}%`, 'Predicted Success']} contentStyle={tooltipStyle} />
                 <Line
                   type="monotone" dataKey="rate" stroke={c.accent}
                   strokeWidth={2} dot={{ r: 3, fill: c.accent }} activeDot={{ r: 5 }}
@@ -336,17 +336,17 @@ function ReportsContent({ data, period }: { data: ReportData; period: Period }) 
         <SectionLabel>Weather Impact Summary · {periodLabel}</SectionLabel>
         <div className={styles.kpiGrid}>
           <ReportKpi
-            label="Clear Day Success"
+            label="Clear Day Predicted Success"
             value={toPercent(weather.summary.clear_avg_success)}
             accent="go"
           />
           <ReportKpi
-            label="Light Rain Success"
+            label="Light Rain Predicted Success"
             value={toPercent(weather.summary.light_rain_avg_success)}
             accent="urgent"
           />
           <ReportKpi
-            label="Heavy Rain Success"
+            label="Heavy Rain Predicted Success"
             value={toPercent(weather.summary.heavy_rain_avg_success)}
             accent="nogo"
           />

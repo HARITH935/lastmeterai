@@ -204,7 +204,7 @@ export function Analytics() {
     .sort((a, b) => b.failure_rate - a.failure_rate)
     .map(z => ({ area: firstWord(z.area), fail: pct(z.failure_rate, 1), band: z.risk_band }))
 
-  // Weather — daily success rate line + per-condition average bars.
+  // Weather — the AI's predicted success, not delivery outcomes: daily line + per-condition average bars.
   const weatherLine = weather.daily_correlation.map(d => ({
     date: shortDate(d.date), rate: pct(d.success_rate, 1),
   }))
@@ -350,26 +350,26 @@ export function Analytics() {
 
         {/* ── Weather impact ──────────────────────────────────────────────────── */}
         <div className={`${styles.section} ${styles.chartsGrid}`}>
-          <ChartCard title="Daily Success Rate" subtitle={`Delivery success over ${periodLabel.toLowerCase()}`}>
+          <ChartCard title="Predicted Daily Success Rate" subtitle={`Average AI prediction over ${periodLabel.toLowerCase()}`}>
             <ResponsiveContainer width="100%" height={240}>
               <LineChart data={weatherLine} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={c.grid} vertical={false} />
                 <XAxis dataKey="date" tick={{ fontSize: 11, fill: c.tick }} minTickGap={16} />
                 <YAxis unit="%" domain={[0, 100]} tick={{ fontSize: 11, fill: c.tick }} width={34} />
                 <Tooltip content={<TT unit="%" />} />
-                <Line type="monotone" dataKey="rate" name="Success rate" stroke={c.accent} strokeWidth={2} dot={{ r: 2.5, fill: c.accent }} activeDot={{ r: 5 }} />
+                <Line type="monotone" dataKey="rate" name="Predicted success" stroke={c.accent} strokeWidth={2} dot={{ r: 2.5, fill: c.accent }} activeDot={{ r: 5 }} />
               </LineChart>
             </ResponsiveContainer>
           </ChartCard>
 
-          <ChartCard title="Success by Weather" subtitle={`Avg success by condition · ${fmtINR(ws.estimated_revenue_lost_to_weather_inr)} revenue lost to weather`}>
+          <ChartCard title="Predicted Success by Weather" subtitle={`Avg prediction by condition · ${fmtINR(ws.estimated_revenue_lost_to_weather_inr)} revenue lost to weather`}>
             <ResponsiveContainer width="100%" height={240}>
               <BarChart data={weatherBars} margin={{ top: 16, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={c.grid} vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 12, fill: c.tick }} />
                 <YAxis unit="%" domain={[0, 100]} tick={{ fontSize: 11, fill: c.tick }} width={34} />
                 <Tooltip content={<TT unit="%" />} cursor={{ fill: 'rgba(148,163,184,0.08)' }} />
-                <Bar dataKey="rate" name="Success rate" radius={[4, 4, 0, 0]} maxBarSize={72}
+                <Bar dataKey="rate" name="Predicted success" radius={[4, 4, 0, 0]} maxBarSize={72}
                   label={{ position: 'top', fontSize: 11, fill: c.tick, formatter: (v: unknown) => `${v}%` }}>
                   {weatherBars.map((d, i) => <Cell key={i} fill={d.color} />)}
                 </Bar>
