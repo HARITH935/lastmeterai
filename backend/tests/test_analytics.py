@@ -18,6 +18,7 @@ Run from backend/:
 
 import logging
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -29,9 +30,10 @@ logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(mes
 
 from app import create_app
 from app.extensions import limiter
+from app.models.decision import Decision
 from app.models.order import Order, OrderStatus
 from app.models.user import User, UserRole
-from app.services.analytics_service import AREAS
+from app.services.analytics_service import AREAS, _weather_category
 
 app = create_app("development")
 # Test suites log in multiple times per run, which can trip the
@@ -307,6 +309,18 @@ def run():
         check("summary has clear_avg_success",   "clear_avg_success" in wi_summ)
         check("summary has light_rain_avg_success", "light_rain_avg_success" in wi_summ)
         check("summary has heavy_rain_avg_success", "heavy_rain_avg_success" in wi_summ)
+        # Weather with no decisions must be null: it once came back as 0, which the
+        # Reports page showed as a 0% chance of success in heavy rain.
+        with app.app_context():
+            week = datetime.now(timezone.utc) - timedelta(days=7)
+            probs: dict[str, list[float]] = {}
+            for d in Decision.query.filter(Decision.created_at >= week):
+                probs.setdefault(_weather_category(d.weather_snapshot), []).append(d.success_probability)
+        for cat in ("clear", "light_rain", "heavy_rain"):
+            want = round(sum(probs[cat]) / len(probs[cat]), 4) if cat in probs else None
+            got = wi_summ.get(f"{cat}_avg_success")
+            check(f"{cat}_avg_success is the average prediction, null with no decisions",
+                  got == want, f"got {got}, expected {want}")
         check("summary has estimated_revenue_lost_to_weather_inr",
               "estimated_revenue_lost_to_weather_inr" in wi_summ)
 

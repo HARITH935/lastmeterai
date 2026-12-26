@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   ResponsiveContainer,
-  BarChart, Bar, Cell,
+  BarChart, Bar, Cell, ReferenceDot,
   LineChart, Line,
   XAxis, YAxis, CartesianGrid, Tooltip,
 } from 'recharts'
@@ -210,10 +210,10 @@ export function Analytics() {
   }))
   const ws = weather.summary
   const weatherBars = [
-    { label: 'Clear',      rate: pct(ws.clear_avg_success, 1),      color: c.go },
-    { label: 'Light rain', rate: pct(ws.light_rain_avg_success, 1), color: c.urgent },
-    { label: 'Heavy rain', rate: pct(ws.heavy_rain_avg_success, 1), color: c.nogo },
-  ]
+    { label: 'Clear',      avg: ws.clear_avg_success,      color: c.go },
+    { label: 'Light rain', avg: ws.light_rain_avg_success, color: c.urgent },
+    { label: 'Heavy rain', avg: ws.heavy_rain_avg_success, color: c.nogo },
+  ].map(({ label, avg, color }) => ({ label, color, rate: avg === null ? null : pct(avg, 1) }))
 
   // ── CSV exports ─────────────────────────────────────────────────────────────
   const suffix = `${period}`
@@ -299,7 +299,7 @@ export function Analytics() {
               <BarChart data={aiVsBaseline} margin={{ top: 16, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={c.grid} vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 12, fill: c.tick }} />
-                <YAxis unit="%" domain={[0, 100]} tick={{ fontSize: 11, fill: c.tick }} width={34} />
+                <YAxis unit="%" domain={[0, 100]} tick={{ fontSize: 11, fill: c.tick }} width={40} />
                 <Tooltip content={<TT unit="%" />} cursor={{ fill: 'rgba(148,163,184,0.08)' }} />
                 <Bar dataKey="rate" name="Success rate" radius={[4, 4, 0, 0]} maxBarSize={90} label={{ position: 'top', fontSize: 12, fill: c.tick, formatter: (v: unknown) => `${v}%` }}>
                   {aiVsBaseline.map((d, i) => <Cell key={i} fill={d.color} />)}
@@ -328,7 +328,7 @@ export function Analytics() {
               <BarChart data={areaChart} margin={{ top: 16, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={c.grid} vertical={false} />
                 <XAxis dataKey="area" tick={{ fontSize: 12, fill: c.tick }} />
-                <YAxis unit="%" tick={{ fontSize: 11, fill: c.tick }} width={34} />
+                <YAxis unit="%" tick={{ fontSize: 11, fill: c.tick }} width={40} />
                 <Tooltip content={<TT unit="%" />} cursor={{ fill: 'rgba(148,163,184,0.08)' }} />
                 <Bar dataKey="fail" name="Failure rate" radius={[4, 4, 0, 0]} maxBarSize={64}
                   label={{ position: 'top', fontSize: 11, fill: c.tick, formatter: (v: unknown) => `${v}%` }}>
@@ -355,7 +355,7 @@ export function Analytics() {
               <LineChart data={weatherLine} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={c.grid} vertical={false} />
                 <XAxis dataKey="date" tick={{ fontSize: 11, fill: c.tick }} minTickGap={16} />
-                <YAxis unit="%" domain={[0, 100]} tick={{ fontSize: 11, fill: c.tick }} width={34} />
+                <YAxis unit="%" domain={[0, 100]} tick={{ fontSize: 11, fill: c.tick }} width={40} />
                 <Tooltip content={<TT unit="%" />} />
                 <Line type="monotone" dataKey="rate" name="Predicted success" stroke={c.accent} strokeWidth={2} dot={{ r: 2.5, fill: c.accent }} activeDot={{ r: 5 }} />
               </LineChart>
@@ -367,12 +367,17 @@ export function Analytics() {
               <BarChart data={weatherBars} margin={{ top: 16, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={c.grid} vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 12, fill: c.tick }} />
-                <YAxis unit="%" domain={[0, 100]} tick={{ fontSize: 11, fill: c.tick }} width={34} />
+                <YAxis unit="%" domain={[0, 100]} tick={{ fontSize: 11, fill: c.tick }} width={40} />
                 <Tooltip content={<TT unit="%" />} cursor={{ fill: 'rgba(148,163,184,0.08)' }} />
                 <Bar dataKey="rate" name="Predicted success" radius={[4, 4, 0, 0]} maxBarSize={72}
                   label={{ position: 'top', fontSize: 11, fill: c.tick, formatter: (v: unknown) => `${v}%` }}>
                   {weatherBars.map((d, i) => <Cell key={i} fill={d.color} />)}
                 </Bar>
+                {/* An empty bar gets no label of its own, so the gap is explained here. */}
+                {weatherBars.filter(d => d.rate === null).map(d => (
+                  <ReferenceDot key={d.label} x={d.label} y={0} r={0}
+                    label={{ value: 'No data', position: 'top', fontSize: 11, fill: c.tick }} />
+                ))}
               </BarChart>
             </ResponsiveContainer>
           </ChartCard>

@@ -135,10 +135,11 @@ export interface WeatherDay {
 export interface WeatherImpactResponse {
   period: string
   daily_correlation: WeatherDay[]
+  /** Averages of the AI's predicted success; null when no order had that weather. */
   summary: {
-    clear_avg_success: number
-    light_rain_avg_success: number
-    heavy_rain_avg_success: number
+    clear_avg_success: number | null
+    light_rain_avg_success: number | null
+    heavy_rain_avg_success: number | null
     estimated_revenue_lost_to_weather_inr: number
   }
 }

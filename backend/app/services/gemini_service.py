@@ -70,6 +70,30 @@ def _call_gemini(prompt: str, api_key: str) -> tuple[str, int | None]:
 
 # ── Context → plain English (per-intent, not a generic dict dump) ──────────────
 
+def _predicted_success_by_weather(summary: dict) -> str:
+    """
+    One or two sentences on the weather averages. They average the AI's own
+    predictions, not delivery results, so the wording says so, and weather with
+    no decisions is named rather than given as 0%.
+    """
+    rates = [
+        (name, summary.get(key))
+        for key, name in (
+            ("clear_avg_success", "clear weather"),
+            ("light_rain_avg_success", "light rain"),
+            ("heavy_rain_avg_success", "heavy rain"),
+        )
+    ]
+    known = [f"{round(rate * 100, 1)}% in {name}" for name, rate in rates if rate is not None]
+    missing = [name for name, rate in rates if rate is None]
+    if not known:
+        return "There are no AI predictions to compare by weather yet."
+    text = f"Average delivery success predicted by the AI: {', '.join(known)}."
+    if missing:
+        text += f" There is no data for {' or '.join(missing)}."
+    return text
+
+
 def _build_context_summary(intent: str, ctx: dict) -> str:
     """
     Convert each intent's specific context_data shape into 2-4 readable sentences.
@@ -148,22 +172,18 @@ def _build_context_summary(intent: str, ctx: dict) -> str:
     elif intent == "weather_query":
         s = ctx.get("summary") or {}
         period = ctx.get("period", "this period")
-        clear = round((s.get("clear_avg_success") or 0) * 100, 1)
-        light = round((s.get("light_rain_avg_success") or 0) * 100, 1)
-        heavy = round((s.get("heavy_rain_avg_success") or 0) * 100, 1)
         rev_lost = s.get("estimated_revenue_lost_to_weather_inr", 0)
         daily = ctx.get("daily_correlation") or []
         latest = daily[-1] if daily else None
         text = (
-            f"This {period}: success rate in clear weather {clear}%,"
-            f" light rain {light}%, heavy rain {heavy}%."
+            f"This {period}: {_predicted_success_by_weather(s)}"
             f" Estimated revenue lost to weather: ₹{rev_lost:,.2f}."
         )
         if latest:
             text += (
                 f" Most recent day ({latest['date']}):"
                 f" {latest['weather_condition']},"
-                f" {round(latest['success_rate'] * 100, 1)}% success."
+                f" {round(latest['success_rate'] * 100, 1)}% predicted success."
             )
         return text
 
@@ -326,12 +346,9 @@ def _fallback_reply(intent: str, context_data: dict) -> str:
 
     elif intent == "weather_query":
         s = context_data.get("summary") or {}
-        heavy = round((s.get("heavy_rain_avg_success") or 0) * 100, 1)
-        clear = round((s.get("clear_avg_success") or 0) * 100, 1)
         rev_lost = s.get("estimated_revenue_lost_to_weather_inr", 0)
         return (
-            f"Weather impact: success rate drops from {clear}% (clear)"
-            f" to {heavy}% (heavy rain)."
+            f"Weather impact: {_predicted_success_by_weather(s)}"
             f" Estimated revenue lost to weather-related cancellations:"
             f" ₹{rev_lost:,.2f}."
         )

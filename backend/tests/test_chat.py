@@ -348,6 +348,25 @@ def run():
                   "₹" in reply_text or "savings" in reply_text.lower(),
                   f"got {reply_text!r}")
 
+            # Weather: these are the AI's predictions, and weather with no decisions
+            # must not be reported as a 0% chance of success.
+            r = post_msg(mgr_token, "Is it raining in Adyar today?", "test-session-fallback")
+            reply_text = (r.get_json() or {}).get("reply") or ""
+            check("forced-fail weather_query reply says predicted, never 0%",
+                  "predicted" in reply_text
+                  and " 0%" not in reply_text and " 0.0%" not in reply_text,
+                  f"got {reply_text!r}")
+            weather = {"period": "week", "daily_correlation": [], "summary": {
+                "clear_avg_success": 0.8, "light_rain_avg_success": 0.47,
+                "heavy_rain_avg_success": None, "estimated_revenue_lost_to_weather_inr": 100.0}}
+            for name, text in (("prompt", _gs._build_context_summary("weather_query", weather)),
+                               ("fallback", _gs._fallback_reply("weather_query", weather))):
+                check(f"weather {name} names the weather with no data",
+                      "80.0% in clear weather, 47.0% in light rain" in text
+                      and "no data for heavy rain" in text, f"got {text!r}")
+            check("weather with no decisions at all gives no percentage",
+                  "%" not in _gs._fallback_reply("weather_query", {"summary": {}}))
+
             # Intent 2: area_risk
             r = post_msg(mgr_token, "Which zones are high risk?",
                          "test-session-fallback")

@@ -183,6 +183,10 @@ function ReportKpi({ label, value, accent }: { label: string; value: string | nu
   )
 }
 
+function predictedKpi(rate: number | null, accent: 'go' | 'nogo' | 'urgent') {
+  return rate === null ? { value: 'No data' } : { value: toPercent(rate), accent }
+}
+
 // ── Report content ─────────────────────────────────────────────────────────────
 
 function ReportsContent({ data, period }: { data: ReportData; period: Period }) {
@@ -337,18 +341,15 @@ function ReportsContent({ data, period }: { data: ReportData; period: Period }) 
         <div className={styles.kpiGrid}>
           <ReportKpi
             label="Clear Day Predicted Success"
-            value={toPercent(weather.summary.clear_avg_success)}
-            accent="go"
+            {...predictedKpi(weather.summary.clear_avg_success, 'go')}
           />
           <ReportKpi
             label="Light Rain Predicted Success"
-            value={toPercent(weather.summary.light_rain_avg_success)}
-            accent="urgent"
+            {...predictedKpi(weather.summary.light_rain_avg_success, 'urgent')}
           />
           <ReportKpi
             label="Heavy Rain Predicted Success"
-            value={toPercent(weather.summary.heavy_rain_avg_success)}
-            accent="nogo"
+            {...predictedKpi(weather.summary.heavy_rain_avg_success, 'nogo')}
           />
           <ReportKpi
             label="Revenue Lost to Weather"

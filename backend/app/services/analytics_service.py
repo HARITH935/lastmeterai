@@ -1115,13 +1115,17 @@ def get_weather_impact(period: str) -> dict:
         if _is_rainy(row.weather_snapshot) and row.decision == DecisionType.NO_GO:
             revenue_lost += row.payment_amount or 0.0
 
+    # None for weather with no decisions, since 0% would read as the AI
+    # expecting every delivery in it to fail.
+    cat_avg = {cat: _safe_avg(probs) if probs else None for cat, probs in cat_probs.items()}
+
     return {
         "period": period,
         "daily_correlation": daily_correlation,
         "summary": {
-            "clear_avg_success": _safe_avg(cat_probs["clear"]),
-            "light_rain_avg_success": _safe_avg(cat_probs["light_rain"]),
-            "heavy_rain_avg_success": _safe_avg(cat_probs["heavy_rain"]),
+            "clear_avg_success": cat_avg["clear"],
+            "light_rain_avg_success": cat_avg["light_rain"],
+            "heavy_rain_avg_success": cat_avg["heavy_rain"],
             "estimated_revenue_lost_to_weather_inr": round(revenue_lost, 2),
         },
     }

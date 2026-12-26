@@ -1436,7 +1436,7 @@ For failed or postponed:
 ```json
 {
   "period": "month",
-  "correlation": [
+  "daily_correlation": [
     {
       "date": "2026-06-01",
       "weather_condition": "Clear",
@@ -1464,6 +1464,10 @@ For failed or postponed:
   }
 }
 ```
+
+Every success figure here averages the AI's predicted `success_probability`, not
+delivery results. A `summary` average is `null` when no decision in the period had
+that weather.
 
 ---
 
