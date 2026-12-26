@@ -30,6 +30,7 @@ logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(mes
 from app import create_app
 from app.extensions import limiter
 from app.models.order import Order, OrderStatus
+from app.models.user import User, UserRole
 from app.services.analytics_service import AREAS
 
 app = create_app("development")
@@ -79,8 +80,13 @@ def run():
         }
         check("cards has 6 keys", set(cards.keys()) == expected_cards,
               f"got {set(cards.keys())}")
-        check(f"active_agents == {len(AREAS)}", cards.get("active_agents") == len(AREAS),
-              f"got {cards.get('active_agents')}")
+        # Counted, not assumed to be one per area: test_agents.py adds an agent and
+        # GitHub runs every suite on the same database.
+        with app.app_context():
+            agents = User.query.filter_by(role=UserRole.AGENT, is_active=True).count()
+        check("active_agents matches the active agents in the database",
+              agents > 0 and cards.get("active_agents") == agents,
+              f"got {cards.get('active_agents')}, expected {agents}")
 
         trends = dash.get("trends") or {}
         srot = trends.get("success_rate_over_time") or []
