@@ -158,18 +158,9 @@ _CONTEXT_FETCHERS = {
 
 # ── Main handler ───────────────────────────────────────────────────────────────
 
-# These read from sources the numbers queries don't have.
+# These read from sources the numbers queries don't have, unless the question is
+# about orders or decisions in some weather.
 _KEEPS_OWN_REPLY = (ChatIntent.EARNINGS_QUERY, ChatIntent.WEATHER_QUERY)
-
-
-def _is_database_question(user, message_text: str) -> bool:
-    """Counts, rankings and record lookups go to RAG's fixed queries whatever
-    the intent, so this chat and the dashboard assistant never give two answers
-    to one question."""
-    from app.rag.router import extract_filters
-    from app.rag.service import database_query
-
-    return database_query(message_text, extract_filters(message_text), user)[0] is not None
 
 
 def _recent_turns(user, session_id: str, before_id: int) -> list[dict]:
@@ -215,6 +206,7 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
     """
     from app.rag import weather
     from app.rag.router import extract_filters
+    from app.rag.service import database_query
 
     if not session_id:
         session_id = str(uuid.uuid4())
@@ -236,14 +228,19 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
         effective_intent = raw_intent
         threshold_applied = False
 
-    if weather.asks_for_numbers(message_text, extract_filters(message_text)):
+    # Counts, rankings and record lookups go to RAG's fixed queries whatever the
+    # intent, so this chat and the dashboard assistant never give two answers to
+    # one question.
+    filters = extract_filters(message_text)
+    if weather.asks_for_numbers(message_text, filters):
         if effective_intent != ChatIntent.WEATHER_QUERY:
             # The wording decided this, so the classifier's score isn't about it.
             effective_intent, confidence, threshold_applied = ChatIntent.WEATHER_QUERY, 0.0, False
-    elif effective_intent == ChatIntent.WEATHER_QUERY and weather.asks_for_rule(message_text):
+    elif (plan := database_query(message_text, filters, user)[0]) is not None and (
+        plan.weather or effective_intent not in _KEEPS_OWN_REPLY
+    ):
         effective_intent = ChatIntent.GENERAL
-
-    if effective_intent not in _KEEPS_OWN_REPLY and _is_database_question(user, message_text):
+    elif effective_intent == ChatIntent.WEATHER_QUERY and weather.asks_for_rule(message_text):
         effective_intent = ChatIntent.GENERAL
 
     # 2. Persist user message

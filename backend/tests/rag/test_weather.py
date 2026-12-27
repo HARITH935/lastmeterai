@@ -3,7 +3,9 @@
 import pytest
 
 from app.models.chat_history import ChatIntent
-from app.rag import weather
+from app.rag import planner, records, weather
+from app.rag.analytics import Plan
+from app.rag.records import Lookup
 from app.rag.router import extract_filters
 from app.rag.service import answer_query
 from app.services import chat_service
@@ -24,6 +26,10 @@ NUMBERS = [
     "Can we see the rain impact on deliveries?",
     "wheather impact",
     "how rain effect delivery",
+    "delivery success in rain",
+    "delivery impact of rain",
+    "failure rate in heavy rain",
+    "How much revenue did we lose from orders postponed due to rain?",
 ]
 NOT_NUMBERS = [
     # rules and what to do
@@ -42,6 +48,8 @@ NOT_NUMBERS = [
     "Why was LM-0012 flagged, was it the rain?",
     "Have we seen similar decisions in heavy rain before?",
     "How does weather affect the risk score?",
+    "What percentage of orders failed due to rain?",
+    "orders affected by rain",
     # not about weather
     "What is the success rate?",
     "How much revenue did we lose this week?",
@@ -153,3 +161,169 @@ def test_a_follow_up_about_other_weather_gets_the_numbers(app, manager_user):
     with app.app_context():
         result = answer_query(manager_user, "and what about heavy rain?", history)
     assert "predicted by the AI" in result["answer"]
+
+
+# ── orders and decisions in some weather ─────────────────────────────────────
+
+def _parse(question):
+    return records.parse(question, extract_filters(question))
+
+
+@pytest.mark.parametrize("question, expected", [
+    # orders the weather stopped, by the reason saved on them
+    ("How many orders failed because of rain?", Plan("count", "orders", "failed", weather="cause")),
+    ("how many orders were postponed due to rain", Plan("count", "orders", "postponed", weather="cause")),
+    ("how many orders were not delivered due to rain", Plan("count", "orders", weather="cause")),
+    ("rain la how many order cancel", Plan("count", "orders", weather="cause")),
+    ("What percentage of orders failed due to rain?", Plan("count", "orders", "failed", weather="cause")),
+    ("Which area is most affected by rain?", Plan("count", "orders", group="area", weather="cause")),
+    ("which agent has the most failed orders because of rain", Plan("count", "orders", "failed", "agent", weather="cause")),
+    ("Show orders cancelled due to rain", Lookup("orders", weather="cause")),
+    ("Which orders are affected by rain?", Lookup("orders", weather="cause")),
+    ("orders delayed by rain", Lookup("orders", weather="cause")),
+    ("Do I have any orders postponed because of rain?", Lookup("orders", "postponed", weather="cause")),
+    # decisions, by the weather when they were made
+    ("how many NO-GOs in heavy rain", Plan("count", "decisions", weather="heavy_rain")),
+    ("NO-GO rate in rain", Plan("rate", "decisions", weather="rain")),
+    ("how many GO decisions on clear days", Plan("count", "decisions", weather="clear")),
+    ("How many NO-GOs were caused by rain?", Plan("factors", "decisions", weather="cause")),
+    # the weather during a delivery isn't saved
+    ("Which agent performs best in the rain?", Plan("unrecorded", "orders", weather="rain")),
+    ("how many orders were delivered in the rain?", Plan("unrecorded", "orders", weather="rain")),
+    ("which area is best in rain", Plan("unrecorded", "orders", weather="rain")),
+    # rules, advice and explanations aren't in the database
+    ("What do we do with orders cancelled due to rain?", None),
+    ("Can you list orders to defer due to rain?", None),
+    ("Which orders are not safe to deliver due to rain?", None),
+    ("why are orders delayed by rain", None),
+    ("past decisions in heavy rain", None),
+    # nothing to do with weather
+    ("show orders for Raina", Lookup("orders")),
+    ("show failed orders", Lookup("orders", "failed")),
+    ("which orders failed due to delay", Lookup("orders", "failed")),
+])
+def test_what_a_question_about_orders_is_held_to(question, expected):
+    assert _parse(question) == expected
+
+
+@pytest.mark.parametrize("question", ["orders postponed due to rain yesterday", "show failed orders due to traffic yesterday"])
+def test_due_to_is_not_a_deadline(question):
+    assert _parse(question).by_deadline is False
+    assert _parse("which orders are due yesterday").by_deadline is True
+
+
+@pytest.fixture()
+def typed_reasons(app):
+    """The seed has no order that failed because of weather, and agents type freely."""
+    from app.extensions import db
+    from app.models import Order
+    from app.models.order import OrderStatus
+
+    reasons = ["Road flooded, could not pass", "raining heavily", "Rainbow Nagar, address not found", "phone switched off"]
+    with app.app_context():
+        failed = Order.query.filter_by(status=OrderStatus.FAILED).order_by(Order.id)
+        orders = failed.filter(Order.area == "Adyar").limit(1).all() + failed.filter(Order.area != "Adyar").limit(3).all()
+        before = [o.failure_reason for o in orders]
+        for order, reason in zip(orders, reasons, strict=True):
+            order.failure_reason = reason
+        db.session.commit()
+        yield [o.order_number for o in orders]
+        for order, reason in zip(orders, before, strict=True):
+            order.failure_reason = reason
+        db.session.commit()
+
+
+def _by_status(status, area=None):
+    from app.models import Order
+
+    return [o for o in Order.query.all() if o.status.value == status and area in (None, o.area)]
+
+
+@pytest.mark.parametrize("username, area, rained_off", [("manager", None, 2), ("ravi.kumar", "Adyar", 1)])
+def test_orders_are_counted_by_their_saved_reason(chat, app, typed_reasons, username, area, rained_off):
+    """Regression: every failed order was counted, whatever had stopped it."""
+    from app.models import User
+
+    question = "How many orders failed because of rain?"
+    with app.app_context():
+        failed, postponed = _by_status("failed", area), _by_status("postponed", area)
+        rain_postponed = [o for o in postponed if "rain" in o.failure_reason.lower()]
+        assistant = answer_query(User.query.filter_by(username=username).first(), question)["answer"]
+    assert 0 < rained_off < len(failed) and rain_postponed
+    assert f"for {rained_off} of {len(failed)} failed order" in assistant
+    assert f"and {len(rain_postponed)} of {len(postponed)} postponed order" in assistant
+    assert chat(question, username)["reply"] == assistant
+
+
+@pytest.mark.parametrize("username, area", [("manager", None), ("ravi.kumar", "Adyar")])
+def test_only_orders_the_weather_stopped_are_listed(app, typed_reasons, username, area):
+    import re
+
+    from app.models import Order, User
+
+    with app.app_context():
+        answer = answer_query(User.query.filter_by(username=username).first(), "Show orders cancelled due to rain")["answer"]
+        listed = Order.query.filter(Order.order_number.in_(re.findall(r"LM-\d+", answer))).all()
+        expected = [
+            o for s in ("failed", "postponed") for o in _by_status(s, area)
+            if "rain" in o.failure_reason.lower() and "Rainbow" not in o.failure_reason or "flooded" in o.failure_reason
+        ]
+        assert answer.startswith(f"{len(expected)} failed or postponed order")
+        assert listed and {o.id for o in listed} <= {o.id for o in expected}
+
+
+def test_an_empty_list_says_what_the_orders_were_stopped_by(app, manager_user):
+    # As on the live site: nothing failed because of rain, but orders were postponed.
+    with app.app_context():
+        total = len(_by_status("failed"))
+        answer = answer_query(manager_user, "which orders failed because of rain")["answer"]
+    assert f"for 0 of {total} failed orders (0%) and " in answer
+
+
+def test_a_ranking_in_the_rain_is_not_made_up(chat, app):
+    """Regression: agents were ranked on all their orders, rain or not."""
+    from app.models import User
+
+    reply = chat("Which agent performs best in the rain?")
+    with app.app_context():
+        agents = [u.name for u in User.query.all() if not u.is_manager]
+    assert reply["reply"] == weather.UNRECORDED and reply["context_data"]["rag_sources"] == []
+    assert not [name for name in agents if name in reply["reply"]]
+
+
+@pytest.mark.parametrize("question, categories", [
+    ("How many NO-GOs in rain?", {"light_rain", "heavy_rain"}),
+    ("How many NO-GOs in light rain?", {"light_rain"}),
+    ("How many NO-GOs in clear weather?", {"clear"}),
+])
+def test_decisions_are_counted_by_the_weather_they_were_made_in(app, manager_user, question, categories):
+    from app.models import Order
+    from app.services.analytics_service import _weather_category
+
+    with app.app_context():
+        latest = [max(o.decisions, key=lambda d: d.id) for o in Order.query.all() if list(o.decisions)]
+        expected = sum(d.decision.value == "NO-GO" and _weather_category(d.weather_snapshot) in categories for d in latest)
+        answer = answer_query(manager_user, question)["answer"]
+    assert answer.startswith(f"{expected} NO-GO order")
+
+
+def test_an_answer_that_leaves_the_weather_out_says_so(app, manager_user):
+    with app.app_context():
+        aside = answer_query(manager_user, "It's raining, how many orders are pending?")["answer"]
+        plain = answer_query(manager_user, "how many orders are pending?")["answer"]
+    assert aside == f"{plain}\n\n{weather.OVERLOOKED}"
+
+
+def test_a_query_picked_by_gemini_is_held_to_the_weather_too(app, manager_user, monkeypatch):
+    from app.rag import service
+
+    monkeypatch.setattr(planner, "plan", lambda _: (Plan("count", "orders", "failed", "area"), None))
+    state = {"question": "where did rain stop us failing", "filters": {}, "viewer": manager_user, "answer": None}
+    with app.app_context():
+        assert "saved reason" in service._plan_from_database(state)["answer"]
+
+
+@pytest.mark.parametrize("question", ["Can you list orders to defer due to rain?", "Suggest postponements due to rain"])
+def test_advice_on_what_to_postpone_keeps_its_own_reply(chat, question):
+    """Regression: the first listed every order there is."""
+    assert chat(question)["intent"] == ChatIntent.POSTPONE_QUERY

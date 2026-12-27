@@ -81,11 +81,12 @@ _SMALL_SAMPLE = 10
 
 @dataclass(frozen=True)
 class Plan:
-    metric: str                 # one of METRICS, or "weather"
+    metric: str                 # one of METRICS, "weather" or "unrecorded"
     subject: str                # decisions | orders
     status: str | None = None   # order status, when subject is orders
     group: str | None = None    # one of GROUPS
     ascending: bool = False
+    weather: str | None = None  # weather it is held to: weather.CAUSE or one of weather.KINDS
 
 
 def is_policy_question(query: str) -> bool:
@@ -100,8 +101,20 @@ def counts(query: str) -> bool:
     return bool(_COUNT_RE.search(query))
 
 
+def ranks(query: str) -> bool:
+    return bool(_SUPERLATIVE_RE.search(query))
+
+
 def named_status(query: str) -> str | None:
     return next((s for s, rx in _STATUS_RES.items() if rx.search(query)), None)
+
+
+def _group(query: str) -> str | None:
+    return next((g for g, rx in _GROUPS.items() if rx.search(query)), None)
+
+
+def named_group(query: str) -> str | None:
+    return _group(query) or ("customer" if re.search(r"\b(?:which|what|by|per|each|every)\s+customers?\b", query, re.I) else None)
 
 
 def parse(query: str, filters: dict) -> Plan | None:
@@ -119,7 +132,7 @@ def parse(query: str, filters: dict) -> Plan | None:
         return None
 
     if _RATING_RE.search(query) and re.search(r"\b(average|avg|overall)\b", query, re.I):
-        group = next((g for g, rx in _GROUPS.items() if rx.search(query)), None)
+        group = _group(query)
         return Plan("avg_rating", "orders", group=group)
 
     if _FACTOR_RE.search(query) and _DECISION_RE.search(query):
@@ -135,7 +148,7 @@ def parse(query: str, filters: dict) -> Plan | None:
     if who and not about_decisions and status in (None, "delivered"):
         return Plan("count", "orders", "delivered", "agent", ascending=bool(who.group(1)))
 
-    group = next((g for g, rx in _GROUPS.items() if rx.search(query)), None)
+    group = _group(query)
     superlative = _SUPERLATIVE_RE.search(query)
     if group is None and _TREND_RE.search(query):
         group = "day"
@@ -206,7 +219,7 @@ def _decision_rows(filters: dict, user) -> list:
     return (
         db.session.query(
             Decision.decision, Decision.risk_score, Decision.shap_values,
-            Decision.created_at, Order.area, User.name.label("agent"), *_order_columns(),
+            Decision.weather_snapshot, Decision.created_at, Order.area, User.name.label("agent"), *_order_columns(),
         )
         .join(Order, Decision.order_id == Order.id)
         .outerjoin(User, Order.agent_id == User.id)
@@ -274,10 +287,12 @@ def _measure(plan: Plan, rows: list, is_hit) -> tuple[float, str]:
 
 
 def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
-    if plan.metric == "weather":
-        from app.rag import weather
+    from app.rag import weather
 
+    if plan.metric == "weather":
         return weather.answer(filters, user)
+    if plan.metric == "unrecorded":
+        return weather.UNRECORDED, []
     scope = scope_text(filters, user)
 
     if plan.subject == "decisions":
@@ -287,6 +302,11 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
             wanted = "NO-GO"
         label = f"{wanted} order" if wanted else "order"
         basis = "Counts each order once, by its latest decision in the period."
+        if plan.weather in weather.KINDS:
+            words, categories = weather.KINDS[plan.weather]
+            rows = [r for r in rows if _weather_at(r) in categories]
+            scope = f" in {words}{scope}"
+            basis += " The weather is what it was when the AI decided."
         is_hit = (lambda r: r.decision.value == wanted) if wanted else (lambda r: True)
         noun = f"{_plural(len(rows), 'order')} with a decision"
     else:
@@ -312,7 +332,9 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
     if not rows:
         return f"There are no matching records{scope}. {tag}", sources
 
-    if plan.metric == "performance":
+    if plan.subject == "orders" and plan.weather:
+        text = _stopped_by_weather(plan, rows, scope)
+    elif plan.metric == "performance":
         text = _performance(plan, rows, scope)
     elif plan.metric == "factors":
         text = _factors(rows, is_hit, label, scope)
@@ -364,6 +386,34 @@ def _grouped(plan: Plan, rows: list, is_hit, label: str, scope: str) -> str:
     }[plan.metric]
     lines = "\n".join(f"- {key}: {text}" for key, _, text in shown)
     return f"{what[0].upper()}{what[1:]} by {plan.group.replace('_', ' ')}{scope}{note}:\n{lines}\n"
+
+
+def _weather_at(row) -> str:
+    from app.services.analytics_service import _weather_category
+
+    return _weather_category(row.weather_snapshot)
+
+
+def _stopped_by_weather(plan: Plan, rows: list, scope: str) -> str:
+    """Orders whose saved reason for failing or being postponed is the weather.
+    Both are always counted: asking only what failed because of rain would hide
+    every order that was postponed for it instead."""
+    from app.rag import weather
+
+    statuses = ["postponed", "failed"] if plan.status == "postponed" else ["failed", "postponed"]
+    stopped = {s: [r for r in rows if r.status.value == s] for s in statuses}
+    because = {s: [r for r in stopped[s] if weather.is_reason(r.failure_reason)] for s in statuses}
+    asked = [r for s in statuses if plan.status in (None, s) for r in because[s]]
+    if plan.group and asked:
+        return _grouped(plan, asked, lambda r: True, f"{plan.status or 'failed or postponed'} order",
+                        f" because of bad weather{scope}")
+
+    def share(status: str) -> str:
+        hits, total = len(because[status]), len(stopped[status])
+        percent = f" ({hits / total:.0%})" if total else ""
+        return f"{hits} of {_plural(total, f'{status} order')}{percent}"
+
+    return f"Bad weather, such as rain, is the saved reason for {' and '.join(map(share, statuses))}{scope}."
 
 
 def _performance(plan: Plan, rows: list, scope: str) -> str:

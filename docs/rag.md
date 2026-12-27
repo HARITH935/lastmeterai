@@ -143,9 +143,12 @@ short, so a deploy doesn't strictly need this.
   a question only the planner would catch can still get another intent's reply.
 - **How weather affects success or revenue** is recognised by the wording rules in `weather.py`, in
   both chats and whatever the classifier scored. The figures average the AI's predictions over the
-  last 7 or 30 days. An agent gets their own area only. Questions that count or list orders by
-  weather ("how many orders failed because of rain?") aren't supported, and the counting queries
-  ignore the weather in them.
+  last 7 or 30 days. An agent gets their own area only.
+- **Counting or listing by weather uses what is saved:** for orders, the reason typed when one failed
+  or was postponed, matched by word; for decisions, the weather when the AI decided. The weather
+  during a delivery isn't saved, so "which agent performs best in the rain?" is answered with
+  "I can't tell". `weather.narrow()` applies this to every fixed query, and an answer that still
+  leaves the weather out says so. Other reasons ("because of traffic") are not applied yet.
 
 ## Evaluation
 
@@ -156,7 +159,7 @@ python3 -m tests.rag.eval.run_eval --gemini     # what production uses, ~2 min
 python3 -m tests.rag.eval.run_eval --langsmith  # also record as an experiment
 ```
 
-83 questions: policy, history, numbers, weather, records, follow-ups, typos and unrelated ones that
+87 questions: policy, history, numbers, weather, records, follow-ups, typos and unrelated ones that
 must be refused. It scores whether the right source was reached, not the wording
 of the answer, and uses no generation quota.
 
