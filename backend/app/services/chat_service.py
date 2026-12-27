@@ -92,9 +92,11 @@ def _ctx_reassign_suggestion(_user) -> dict:
     }
 
 
-def _ctx_weather_query(_user) -> dict:
-    from app.services import analytics_service
-    return analytics_service.get_weather_impact("week")
+def _ctx_weather_query(user, message_text: str) -> dict:
+    """An agent gets their own area only; a manager any area or agent they name."""
+    from app.rag import weather
+    from app.rag.router import extract_filters, resolve_agent
+    return weather.impact(resolve_agent(message_text, extract_filters(message_text)), user)
 
 
 def _ctx_agent_performance(_user) -> dict:
@@ -148,7 +150,6 @@ _CONTEXT_FETCHERS = {
     ChatIntent.EARNINGS_QUERY:        _ctx_earnings_query,
     ChatIntent.AREA_RISK:             _ctx_area_risk,
     ChatIntent.REASSIGN_SUGGESTION:   _ctx_reassign_suggestion,
-    ChatIntent.WEATHER_QUERY:         _ctx_weather_query,
     ChatIntent.AGENT_PERFORMANCE:     _ctx_agent_performance,
     ChatIntent.POSTPONE_QUERY:        _ctx_postpone_query,
     ChatIntent.GENERAL:               _ctx_general,
@@ -212,6 +213,9 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
         reply           : str    — Gemini-generated reply, or intent fallback template if Gemini unavailable
         model_loaded    : bool   — whether the intent classifier was available
     """
+    from app.rag import weather
+    from app.rag.router import extract_filters
+
     if not session_id:
         session_id = str(uuid.uuid4())
 
@@ -232,6 +236,13 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
         effective_intent = raw_intent
         threshold_applied = False
 
+    if weather.asks_for_numbers(message_text, extract_filters(message_text)):
+        if effective_intent != ChatIntent.WEATHER_QUERY:
+            # The wording decided this, so the classifier's score isn't about it.
+            effective_intent, confidence, threshold_applied = ChatIntent.WEATHER_QUERY, 0.0, False
+    elif effective_intent == ChatIntent.WEATHER_QUERY and weather.asks_for_rule(message_text):
+        effective_intent = ChatIntent.GENERAL
+
     if effective_intent not in _KEEPS_OWN_REPLY and _is_database_question(user, message_text):
         effective_intent = ChatIntent.GENERAL
 
@@ -250,9 +261,11 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
     db.session.commit()
 
     # 3. Fetch context data
-    fetcher = _CONTEXT_FETCHERS.get(effective_intent, _ctx_general)
     try:
-        context_data = fetcher(user)
+        if effective_intent == ChatIntent.WEATHER_QUERY:
+            context_data = _ctx_weather_query(user, message_text)
+        else:
+            context_data = _CONTEXT_FETCHERS.get(effective_intent, _ctx_general)(user)
     except Exception as exc:
         log.warning("Context fetch failed for intent %r: %s", effective_intent, exc)
         context_data = {"error": "context fetch failed", "detail": str(exc)}

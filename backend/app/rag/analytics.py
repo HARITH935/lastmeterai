@@ -81,7 +81,7 @@ _SMALL_SAMPLE = 10
 
 @dataclass(frozen=True)
 class Plan:
-    metric: str                 # one of METRICS
+    metric: str                 # one of METRICS, or "weather"
     subject: str                # decisions | orders
     status: str | None = None   # order status, when subject is orders
     group: str | None = None    # one of GROUPS
@@ -274,6 +274,10 @@ def _measure(plan: Plan, rows: list, is_hit) -> tuple[float, str]:
 
 
 def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
+    if plan.metric == "weather":
+        from app.rag import weather
+
+        return weather.answer(filters, user)
     scope = scope_text(filters, user)
 
     if plan.subject == "decisions":

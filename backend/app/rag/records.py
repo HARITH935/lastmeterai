@@ -153,6 +153,10 @@ def _listing(question: str, filters: dict) -> Lookup | None:
 def parse(question: str, filters: dict):
     """The fixed query answering this question — a Lookup, or an analytics.Plan
     for counts and rankings — or None if the database isn't what's asked about."""
+    from app.rag import weather
+
+    if weather.asks_for_numbers(question, filters):
+        return analytics.Plan("weather", "decisions")
     return _specific(question, filters) or analytics.parse(question, filters) or _listing(question, filters)
 
 

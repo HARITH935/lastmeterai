@@ -1061,12 +1061,14 @@ def get_daily_summary() -> dict:
 
 # ── 7. Weather impact ─────────────────────────────────────────────────────────
 
-def get_weather_impact(period: str) -> dict:
+def get_weather_impact(
+    period: str, area: str | None = None, agent_ids: list[int] | None = None
+) -> dict:
     if period not in ("week", "month"):
         period = "week"
     period_start = _period_start(period)
 
-    rows = (
+    q = (
         db.session.query(
             Decision.created_at,
             Decision.weather_snapshot,
@@ -1076,8 +1078,12 @@ def get_weather_impact(period: str) -> dict:
         )
         .join(Order, Decision.order_id == Order.id)
         .filter(Decision.created_at >= period_start)
-        .all()
     )
+    if area is not None:
+        q = q.filter(Order.area == area)
+    if agent_ids is not None:
+        q = q.filter(Order.agent_id.in_(agent_ids))
+    rows = q.all()
 
     # Group by date for daily correlation
     by_date: dict[str, list] = defaultdict(list)

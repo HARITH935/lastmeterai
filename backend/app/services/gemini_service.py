@@ -94,6 +94,22 @@ def _predicted_success_by_weather(summary: dict) -> str:
     return text
 
 
+def _weather_scope(ctx: dict) -> str:
+    """Which decisions the weather figures cover: "in Adyar over the last 7 days"."""
+    days = 30 if ctx.get("period") == "month" else 7
+    return f"{ctx.get('scope') or 'in all areas'} over the last {days} days"
+
+
+def weather_reply(ctx: dict) -> str:
+    """The weather answer without Gemini, also used by the dashboard assistant."""
+    summary = ctx.get("summary") or {}
+    return (
+        f"Weather impact {_weather_scope(ctx)}: {_predicted_success_by_weather(summary)}"
+        f" Estimated revenue lost to weather-related cancellations:"
+        f" ₹{summary.get('estimated_revenue_lost_to_weather_inr', 0):,.2f}."
+    )
+
+
 def _build_context_summary(intent: str, ctx: dict) -> str:
     """
     Convert each intent's specific context_data shape into 2-4 readable sentences.
@@ -171,12 +187,11 @@ def _build_context_summary(intent: str, ctx: dict) -> str:
 
     elif intent == "weather_query":
         s = ctx.get("summary") or {}
-        period = ctx.get("period", "this period")
         rev_lost = s.get("estimated_revenue_lost_to_weather_inr", 0)
         daily = ctx.get("daily_correlation") or []
         latest = daily[-1] if daily else None
         text = (
-            f"This {period}: {_predicted_success_by_weather(s)}"
+            f"Weather impact {_weather_scope(ctx)}: {_predicted_success_by_weather(s)}"
             f" Estimated revenue lost to weather: ₹{rev_lost:,.2f}."
         )
         if latest:
@@ -345,13 +360,7 @@ def _fallback_reply(intent: str, context_data: dict) -> str:
         )
 
     elif intent == "weather_query":
-        s = context_data.get("summary") or {}
-        rev_lost = s.get("estimated_revenue_lost_to_weather_inr", 0)
-        return (
-            f"Weather impact: {_predicted_success_by_weather(s)}"
-            f" Estimated revenue lost to weather-related cancellations:"
-            f" ₹{rev_lost:,.2f}."
-        )
+        return weather_reply(context_data)
 
     elif intent == "agent_performance":
         agents = context_data.get("agent_performance") or []
