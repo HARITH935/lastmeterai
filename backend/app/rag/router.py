@@ -20,8 +20,9 @@ exist on Order/Decision.
 from __future__ import annotations
 
 import re
-from datetime import date, timedelta
 from enum import Enum
+
+from app.rag import dates, wording
 
 
 class QueryRoute(str, Enum):
@@ -34,12 +35,6 @@ _ORDER_RE = re.compile(r"\bLM-?\d{1,6}\b", re.IGNORECASE)
 _BARE_ORDER_RE = re.compile(r"\border\s*(?:no\.?|number)?\s*#?\s*(\d{1,6})\b", re.IGNORECASE)
 _AGENT_ID_RE = re.compile(r"\bagent\s*#?\s*(\d+)\b", re.IGNORECASE)
 _AGENT_NAME_RE = re.compile(r"\bagent\s+([A-Z][a-zA-Z]+)\b")
-_DECISION_RE = re.compile(r"\bno[-\s]?gos?\b", re.IGNORECASE)
-_GO_RE = re.compile(r"(?<![-\s]no)(?<![-\s]no-)\bgo\b", re.IGNORECASE)
-
-_LAST_N_DAYS_RE = re.compile(r"\b(?:last|past)\s+(\d{1,3})\s+days?\b", re.IGNORECASE)
-
-_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 _LIVE_MARKERS = [
     "why", "explain", "flagged", "shap", "factor", "contributed", "reason for",
@@ -66,7 +61,7 @@ _POLICY_MARKERS = [
 # Which route wins when two score equally. A data-shaped question ("can we
 # see past orders in Adyar?") scores on both lists, so a tie is broken toward
 # whichever route the extracted filters support, and toward policy otherwise.
-_DATA_FILTER_KEYS = ("area", "agent_id", "agent_name", "decision", "date_from")
+_DATA_FILTER_KEYS = ("area", "agent_id", "agent_name", "decision", "date_from", "date_to")
 
 # Typo tolerance: single-word markers only (multi-word phrases don't survive
 # token comparison), words long enough that a close match means something.
@@ -106,47 +101,6 @@ def _extract_area(query: str) -> str | None:
     return None
 
 
-def _extract_date_range(query: str) -> tuple[str, str] | None:
-    q_lower = query.lower()
-    today = date.today()
-
-    if "today" in q_lower:
-        return today.isoformat(), today.isoformat()
-    if "tomorrow" in q_lower:
-        d = today + timedelta(days=1)
-        return d.isoformat(), d.isoformat()
-    if "yesterday" in q_lower:
-        d = today - timedelta(days=1)
-        return d.isoformat(), d.isoformat()
-    if "this week" in q_lower:
-        start = today - timedelta(days=today.weekday())
-        return start.isoformat(), today.isoformat()
-    if "last week" in q_lower:
-        this_week_start = today - timedelta(days=today.weekday())
-        start = this_week_start - timedelta(days=7)
-        end = this_week_start - timedelta(days=1)
-        return start.isoformat(), end.isoformat()
-
-    if "this month" in q_lower:
-        return today.replace(day=1).isoformat(), today.isoformat()
-    if "last month" in q_lower:
-        end = today.replace(day=1) - timedelta(days=1)
-        return end.replace(day=1).isoformat(), end.isoformat()
-    last_n = _LAST_N_DAYS_RE.search(query)
-    if last_n:
-        # Counting today, so "last 7 days" is a week and not eight days.
-        return (today - timedelta(days=max(int(last_n.group(1)), 1) - 1)).isoformat(), today.isoformat()
-
-    for i, day_name in enumerate(_WEEKDAYS):
-        if day_name in q_lower:
-            days_back = (today.weekday() - i) % 7
-            days_back = days_back or 7  # "Tuesday" means the most recent past Tuesday, not today
-            d = today - timedelta(days=days_back)
-            return d.isoformat(), d.isoformat()
-
-    return None
-
-
 def extract_filters(query: str) -> dict:
     """Pull structured filters out of free text. Every key is optional;
     absent keys mean 'no constraint on this dimension'."""
@@ -174,14 +128,13 @@ def extract_filters(query: str) -> dict:
     if area:
         filters["area"] = area
 
-    date_range = _extract_date_range(query)
-    if date_range:
-        filters["date_from"], filters["date_to"] = date_range
+    filters.update(dates.extract(query))
 
-    if _DECISION_RE.search(query):
-        filters["decision"] = "NO-GO"
-    elif _GO_RE.search(query):
-        filters["decision"] = "GO"
+    decision, risk = wording.named_decision(query), wording.named_risk(query)
+    if decision:
+        filters["decision"] = decision
+    if risk:
+        filters["risk_level"] = risk
 
     return filters
 

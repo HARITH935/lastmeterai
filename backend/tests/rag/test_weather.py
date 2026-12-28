@@ -217,7 +217,7 @@ def test_what_due_to_means(question, by_deadline):
 
 
 def test_an_order_due_to_be_delivered_is_not_a_delivered_one():
-    assert _parse("which orders are due to be delivered today") == Lookup("orders", by_deadline=True)
+    assert _parse("which orders are due to be delivered today") == Lookup("orders", "open", by_deadline=True)
 
 
 @pytest.fixture()

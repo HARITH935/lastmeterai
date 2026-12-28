@@ -12,6 +12,7 @@ import json
 import logging
 import re
 
+from app.rag import wording
 from app.rag.analytics import GROUPS, METRICS, STATUSES, Plan
 from app.rag.records import STATES, Lookup
 
@@ -76,29 +77,29 @@ def _validate(form: dict) -> tuple[Plan | Lookup, str | None] | None:
     metric, subject = form.get("metric"), form.get("subject")
     status, group, decision = form.get("status"), form.get("group"), form.get("decision")
     state = form.get("state")
-    if state not in (None, *STATES) or status not in (None, *STATUSES):
+    if state not in (None, *STATES) or status not in (None, *STATUSES) or decision not in (None, "GO", "NO-GO"):
         return None
     if subject in ("agents", "alerts", "activity", "feedback"):
         return Lookup(subject, state=state), None
-    if subject == "orders" and (metric == "list" or (state and not group)):
-        # No order is "online" or "unread"; those describe the other subjects.
-        return None if state in ("online", "offline", "unread") else (Lookup("orders", status, state), None)
-    if state:  # the counting queries can't apply it, and must not ignore it
+    if state in ("online", "offline", "unread"):  # these describe the other subjects
         return None
+    if state == wording.OPEN:
+        status, state = status or wording.OPEN, None
+    if subject == "orders" and (metric == "list" or ((state or status == wording.OPEN) and not group)):
+        return Lookup("orders", status, state), decision
     if (
         metric not in METRICS or subject not in ("orders", "decisions")
-        or status not in (None, *STATUSES) or group not in (None, *GROUPS)
-        or decision not in (None, "GO", "NO-GO")
+        or group not in (None, *GROUPS)
     ):
         return None
-    if metric in ("avg_risk", "factors"):
+    if metric == "factors" or (metric == "avg_risk" and not (status or state)):
         subject = "decisions"
-    elif metric in ("performance", "payment_total", "avg_rating") or status:
+    elif metric in ("performance", "payment_total", "avg_rating") or status or state:
         subject = "orders"
     if metric == "performance" and group not in ("agent", "area"):
         group = "agent"
-    if metric == "rate" and subject == "orders" and status not in ("delivered", "failed"):
+    if metric == "rate" and subject == "orders" and not status:
         return None
     if subject == "decisions" and group in ("status", "failure_reason"):
         return None
-    return Plan(metric, subject, status, group, form.get("ascending") is True), decision
+    return Plan(metric, subject, status, group, form.get("ascending") is True, state=state), decision

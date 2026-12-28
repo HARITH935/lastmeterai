@@ -5,6 +5,7 @@ import pytest
 from app.extensions import db
 from app.models import AuditLog, Notification, Order, User
 from app.rag import planner
+from app.rag.analytics import Plan
 from app.rag.records import Lookup
 from app.rag.service import answer_query
 
@@ -222,10 +223,18 @@ def test_contacts_in_a_failure_reason_do_not_reach_gemini(in_db, manager_user):
     ({"metric": "list", "subject": "agents", "state": "online"}, Lookup("agents", state="online")),
     ({"metric": "list", "subject": "alerts"}, Lookup("alerts")),
     ({"metric": "list", "subject": "orders", "state": "online"}, None),
-    ({"metric": "rate", "subject": "orders", "status": "failed", "state": "urgent", "group": "area"}, None),
+    ({"metric": "count", "subject": "orders", "state": "open"}, Lookup("orders", "open")),
+    ({"metric": "rate", "subject": "orders", "status": "failed", "state": "urgent", "group": "area"},
+     Plan("rate", "orders", "failed", "area", state="urgent")),
+    ({"metric": "count", "subject": "orders", "status": "failed", "group": "area", "decision": "MAYBE"}, None),
     ({"metric": "list", "subject": "users"}, None),
     ({"metric": "list", "subject": "agents", "state": "password_hash"}, None),
 ])
 def test_planner_forms(form, expected):
     found = planner._validate(form)
     assert (found[0] if found else None) == expected
+
+
+def test_a_list_picked_by_gemini_keeps_the_decision():
+    form = {"metric": "list", "subject": "orders", "status": "failed", "decision": "NO-GO"}
+    assert planner._validate(form) == (Lookup("orders", "failed"), "NO-GO")

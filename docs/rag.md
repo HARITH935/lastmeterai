@@ -17,11 +17,13 @@ to RAG rather than a canned reply).
    follow-up, because each rewrite spends a Gemini call. Without Gemini, missing
    filters are inherited from the previous question instead.
 2. **Route** (`router.py`) — rules, not an LLM. Extracts order, agent, area,
-   dates and decision, and resolves agent names to ids.
+   dates and decision, and resolves agent names to ids. `wording.py` holds what
+   people call a status or the AI's decision ("not delivered yet", "rejected by
+   the AI"), and `dates.py` reads the days, so every answer reads them the same way.
 3. **Analytics** (`analytics.py`) — counts, rates and trends are answered by
    fixed SQL queries and a text template. No Gemini call, exact numbers.
    **Records** (`records.py`) — lists and look-ups work the same way: orders
-   (by status, urgent, overdue, unassigned, area, agent, customer or date), one
+   (by status, GO/NO-GO, risk, urgent, overdue, unassigned, area, agent, customer or date), one
    order in full, agents, alerts, activity and customer feedback. These answers
    are never sent to LangSmith. Gemini sees one only as context for a follow-up
    question, with phone numbers, addresses, emails and links removed.
@@ -140,8 +142,17 @@ short, so a deploy doesn't strictly need this.
 - **`chat_service` routes only the `general` intent to RAG.** Every other
   intent keeps its existing structured reply.
 - **In `/chat`, counts, rankings and look-ups go to RAG whatever the intent**, except
-  earnings and weather. Only the wording rules in `analytics.py`, `records.py` and `reasons.py`
+  earnings and weather. Only the wording rules in `wording.py`, `analytics.py`, `records.py` and `reasons.py`
   decide this, so a question only the planner would catch can still get another intent's reply.
+- **"Today" can mean two days.** Orders are counted by the day they were created, as on the
+  dashboard. Questions about what is due, overdue or still to be delivered go by the deadline, in
+  Indian time. An order doesn't record when it was delivered or failed (only the activity log does), so
+  "delivered today" means created today and delivered since, and "delivered on time" can't be told.
+  The answers say so.
+- **The app has no "cancelled", "returned" or "lost" status.** Those questions get the failed and
+  postponed orders, and the answer says so.
+- **A condition the rules don't know is left out without a word.** "How many paid orders failed?" counts
+  every failed order.
 - **How weather affects success or revenue** is recognised by the wording rules in `weather.py`, in
   both chats and whatever the classifier scored. The figures average the AI's predictions over the
   last 7 or 30 days. An agent gets their own area only.
@@ -163,7 +174,7 @@ python3 -m tests.rag.eval.run_eval --gemini     # what production uses, ~2 min
 python3 -m tests.rag.eval.run_eval --langsmith  # also record as an experiment
 ```
 
-92 questions: policy, history, numbers, weather, failure reasons, records, follow-ups, typos and
+100 questions: policy, history, numbers, statuses, weather, failure reasons, records, follow-ups, typos and
 unrelated ones that must be refused. It scores whether the right source was reached, not the wording
 of the answer, and uses no generation quota.
 

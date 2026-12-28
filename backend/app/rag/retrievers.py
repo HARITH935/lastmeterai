@@ -114,6 +114,9 @@ def build_live_decision_context(filters: dict, user=None) -> tuple[list[str], li
 
     if filters.get("order_number"):
         q = q.filter(Order.order_number == filters["order_number"])
+        # One order's decision is wanted whatever it was: "is LM-0002 a GO?"
+        # must find it when the answer is no.
+        filters = {}
     if "agent_ids" in filters:
         q = q.filter(Order.agent_id.in_(filters["agent_ids"]))
     if filters.get("area"):

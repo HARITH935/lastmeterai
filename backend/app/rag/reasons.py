@@ -19,9 +19,10 @@ import re
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
-from app.rag import analytics, weather
+from app.rag import analytics, weather, wording
 from app.rag.analytics import Plan
-from app.rag.records import NOUN, Lookup
+from app.rag.records import Lookup
+from app.rag.wording import NOUN
 
 STOPPED = ("failed", "postponed")  # the statuses saved with a reason
 UNKNOWN = ("unknown",)             # a cause was given, but it is no kind known here
@@ -253,6 +254,8 @@ def narrow(plan, question: str, filters: dict):
         return unrecorded if during and analytics.ranks(question) and analytics.named_group(question) else None
     if isinstance(plan, Lookup) and plan.kind != "orders":
         return plan
+    if isinstance(plan, Lookup) and not plan.status and (filters.get("decision") or filters.get("risk_level")):
+        return None  # "orders flagged for rain" are in the decision log, with what the AI held against them
 
     if isinstance(plan, Plan) and plan.subject == "decisions":
         if kinds and ((plan.metric == "factors" and not during) or (caused and not plan.group)):
@@ -268,13 +271,14 @@ def narrow(plan, question: str, filters: dict):
 
 def _held(plan, question: str, kinds: tuple[str, ...]):
     status = plan.status if plan.status in STOPPED else _status(question)
-    if isinstance(plan, Plan):
+    # An order that was stopped can't be overdue: "delayed" by rain means stopped by it.
+    also = {"state": plan.state if plan.state != "overdue" else None, "by_deadline": plan.by_deadline, "reasons": kinds}
+    if isinstance(plan, Plan) or (plan.state == "overdue" and analytics.counts(question)):
         # "Which agent has the most customer-not-available failures" ranks agents.
-        return Plan(_measure(question), "orders", status, _group(question) or plan.group, reasons=kinds)
+        return Plan(_measure(question), "orders", status, _group(question) or getattr(plan, "group", None), **also)
     if analytics.asks_what_to_do(question) or _FUTURE_RE.search(question):
         return None  # "will traffic delay my orders?" isn't about any that were
-    state = plan.state if plan.state in ("urgent", "unassigned") else None
-    return Lookup("orders", status, state, reasons=kinds)
+    return Lookup("orders", status, **also)
 
 
 def _status(question: str) -> str | None:
@@ -315,11 +319,15 @@ def _unmatched(question: str, kinds: tuple[str, ...]):
 
 
 def _every_reason(plan, question: str, filters: dict):
-    """All the saved reasons, for "why do orders fail?" and for a cause of no
-    known kind, which would otherwise be left out without a word."""
+    """All the saved reasons, for "why do orders fail?", for "how many were
+    cancelled?" when the app has no such status, and for a cause of no known
+    kind, which would otherwise be left out without a word."""
     cause = _BECAUSE_RE.search(question)
-    if cause and isinstance(plan, Plan) and plan.subject == "decisions" and not plan.group:
-        return Plan("factors", "decisions")
+    if isinstance(plan, Plan) and not plan.group:
+        if cause and plan.subject == "decisions":
+            return Plan("factors", "decisions")
+        if not cause and plan.metric == "count" and plan.subject == "orders" and wording.no_such_status(question):
+            return replace(plan, group="failure_reason")
     if not analytics.mentions_failure(question):
         return plan
     about_orders = plan is None or (plan.kind == "orders" if isinstance(plan, Lookup) else plan.subject == "orders")
@@ -336,7 +344,7 @@ def _asks_why(question: str, filters: dict) -> bool:
         (_WHY_RE.search(question) and about or _FAILURE_REASON_RE.search(question))
         and not (
             analytics.is_policy_question(question) or analytics.asks_what_to_do(question)
-            or analytics.mentions_decisions(question) or analytics.named_group(question)
+            or (analytics.mentions_decisions(question) and not filters.get("decision")) or analytics.named_group(question)
             or _FUTURE_RE.search(question) or re.search(r"\b(?:similar|past|previous|history|if|must|need)\b", question)
         )
     )
@@ -351,8 +359,9 @@ def follow_up(plan, question: str, filters: dict):
         return replace(plan, reasons=kinds)
     if set(kinds) - {"weather"} and getattr(plan, "metric", None) == "weather":
         return Plan("count", "orders", reasons=kinds)
-    if plan.status in STOPPED and _WHY_RE.search(question.lower()):
-        return Plan("count", "orders", plan.status, "failure_reason")
+    if plan.status in (*STOPPED, wording.FAILED_OR_POSTPONED, wording.UNDELIVERED) and _WHY_RE.search(question.lower()):
+        status = plan.status if plan.status in STOPPED else None
+        return Plan("count", "orders", status, "failure_reason", state=plan.state, by_deadline=plan.by_deadline)
     return narrow(plan, question, filters)
 
 
@@ -378,10 +387,14 @@ def overlooked(plan, question: str, filters: dict) -> str | None:
     """A note for an answer that leaves out something its question names."""
     if filters.get("order_number") or getattr(plan, "metric", None) in ("weather", "unrecorded"):
         return None
+    about_orders = isinstance(plan, Plan) or plan.kind == "orders"
+    timing = wording.on_time(question)
+    if timing and about_orders and plan.state != "overdue":
+        return f'This doesn\'t take "{timing}" into account, because the app doesn\'t save when an order was delivered.'
     others = set(named(question)) - set(covered(plan)) - {"weather"}
     if weather.mentioned(question) and "weather" not in covered(plan):
         left_out = "the weather"
-    elif others and (isinstance(plan, Plan) or plan.kind == "orders"):
+    elif others and about_orders:
         left_out = "traffic" if others == {"traffic"} else "the reason"
     else:
         return None

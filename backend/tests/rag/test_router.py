@@ -103,7 +103,7 @@ def test_go_regex_does_not_match_inside_no_go():
     """_GO_RE's negative lookbehind must not match the "go" inside "no-go" —
     tested directly against the regex object so this stays a safety net even
     if the if/elif ordering in classify() is ever refactored."""
-    from app.rag.router import _GO_RE
+    from app.rag.wording import _GO_RE
     assert _GO_RE.search("was this order a no-go call?") is None
 
 

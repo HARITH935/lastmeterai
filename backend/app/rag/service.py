@@ -46,7 +46,7 @@ _LOGIN_REFUSAL = "I can't see or share passwords or login details."
 
 # Filters that already restrict history to relevant records, so a low text
 # similarity ("anything in Adyar yesterday?") says nothing about relevance.
-_NARROWING = ("area", "agent_ids", "date_from", "order_number")
+_NARROWING = ("area", "agent_ids", "date_from", "date_to", "order_number")
 
 
 def is_syncing() -> bool:
@@ -118,7 +118,7 @@ def database_query(question: str, filters: dict, user):
 
 
 def _route(state: dict) -> dict:
-    from app.rag import reasons
+    from app.rag import dates, reasons
 
     question, earlier = state["question"], state["inherit_from"]
     if _LOGIN_RE.search(question):
@@ -132,6 +132,8 @@ def _route(state: dict) -> dict:
         if filters.get("agent_id") or filters.get("agent_name"):
             inherited.pop("agent_id", None)
             inherited.pop("agent_name", None)
+        if dates.given(filters):
+            inherited = dates.undated(inherited)
         filters = {**inherited, **filters}
 
     plan, filters = database_query(question, filters, state["viewer"])
@@ -145,13 +147,17 @@ def _route(state: dict) -> dict:
 
 
 def _database(state: dict) -> dict:
-    from app.rag import analytics, reasons, records
+    from app.rag import analytics, reasons, records, wording
     from app.rag.retrievers import area_scope
 
     if state["plan"] is None:
         return state
-    source = records if isinstance(state["plan"], records.Lookup) else analytics
-    answer, sources = source.answer(state["plan"], state["filters"], state["viewer"])
+    plan, filters = analytics.settle(state["plan"], state["filters"])
+    source = records if isinstance(plan, records.Lookup) else analytics
+    answer, sources = source.answer(plan, filters, state["viewer"])
+    unknown = wording.no_such_status(state["question"])
+    if unknown and state["plan"].status and not state["plan"].reasons:
+        answer = f'The app has no "{unknown}" status. An order that can\'t be delivered is saved as failed or postponed.\n\n{answer}'
     note = reasons.overlooked(state["plan"], state["question"], state["filters"])
     if note:
         answer = f"{answer}\n\n{note}"

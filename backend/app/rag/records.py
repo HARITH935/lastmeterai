@@ -15,57 +15,54 @@ chats are never read here.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 
-from app.rag import analytics
+from app.rag import analytics, dates, wording
+from app.rag.wording import NOUN
 
-_IST = timezone(timedelta(hours=5, minutes=30))
 _MAX_ROWS = 10
 
 KINDS = frozenset({"order", "orders", "agents", "alerts", "activity", "feedback"})
 STATES = frozenset({"urgent", "overdue", "unassigned", "open", "online", "offline", "unread"})
-_ORDER_STATES = ("urgent", "overdue", "unassigned", "open")
 
 
 @dataclass(frozen=True)
 class Lookup:
     kind: str                   # one of KINDS
-    status: str | None = None   # order status
-    state: str | None = None    # one of STATES
+    status: str | None = None   # order status, from wording.named_status
+    state: str | None = None    # one of STATES but "open", which is a status here
     by_deadline: bool = False   # dates in the question mean "due", not "placed"
     reasons: tuple[str, ...] = ()  # kinds in reasons.REASONS: only orders stopped for one of them
 
 
 # ── matching a question to a lookup ──────────────────────────────────────────
 
-NOUN = r"(?:orders?|deliver(?:y|ies)|packages?|parcels?)"
 _ADJECTIVE = (
-    r"(?:my|our|the|all|any|new|recent|latest|last|current|today'?s|yesterday'?s|urgent|priority|"
-    r"overdue|late|open|active|remaining|outstanding|undelivered|unassigned|pending|failed|"
-    r"delivered|postponed|in[- ]transit|customer|\d+)"
+    r"(?:my|our|the|all|any|new|recent|latest|last|current|today'?s|yesterday'?s|tom+or+ow'?s|urgent|priority|"
+    r"overdue|late|delayed|open|active|remaining|outstanding|(?:not |un-?)?delivered|unassigned|pending|failed|"
+    r"unsuccessful|completed|cancell?ed|returned|postponed|rescheduled|in[- ]transit|(?:no[- ]?)?go|flagged|"
+    r"rejected|approved|(?:high|medium|low)[- ]risk|customer|\d+)"
 )
-# "Due to arrive today" is a deadline; "failed due to traffic" isn't.
-_DUE = r"due(?!\s+to\b(?!\s+(?:be|get|go|arrive|reach)\b))"
 _LIST_RE = re.compile(
     rf"\b(?:show|list|give|display|find|view|see|get)\b.*\b{NOUN}\b"
-    rf"|\b(?:which|what|whats|what's|any|my|all)\s+(?:(?:are|is|of)\s+)?(?:{_ADJECTIVE}\s+)*{NOUN}\b"
+    # Without a limit on the adjectives, a long run of them takes seconds to read.
+    rf"|\b(?:which|what|whats|what's|any|my|all)\s+(?:(?:are|is|of)\s+)?(?:{_ADJECTIVE}\s+){{0,8}}{NOUN}\b"
     rf"|\b(?:are there|is there|have)\b.*\b{NOUN}\b"
     rf"|^\s*(?:{_ADJECTIVE}\s+)+{NOUN}\b"
-    rf"|\b{NOUN}\s+(?:\w+\s+)?(?:left|remaining|pending|overdue|urgent|unassigned|{_DUE})\b",
+    rf"|\b{NOUN}\s+(?:\w+\s+)?(?:left|remaining|pending|overdue|urgent|unassigned|{dates.DUE})\b",
     re.I,
 )
-_ORDER_STATE_RES = {
-    "urgent": re.compile(r"\b(urgent|priority)\b", re.I),
-    "overdue": re.compile(rf"\boverdue\b|\blate\s+{NOUN}|\b(?:past|missed)\s+(?:the\s+|their\s+)?deadlines?\b", re.I),
-    "unassigned": re.compile(r"\bunassigned\b|\b(?:no|without an?)\s+agent\b", re.I),
-    "open": re.compile(r"\b(open|active|remaining|outstanding|undelivered)\b|\bleft to deliver\b", re.I),
-}
-_DUE_RE = re.compile(rf"\b({_DUE}|deadlines?)\b", re.I)
+# "Orders not delivered", "deliveries completed today": a list, once what follows
+# is something an order can be.
+_OPENS_WITH_ORDERS_RE = re.compile(r"^\W*(?:(?:all|any|my|our|the)\s+)*(?:orders|deliveries|packages|parcels)\b", re.I)
+_DUE_RE = re.compile(rf"\b{dates.DUE}\b", re.I)
 _ADVICE_RE = re.compile(
     # "The customer asked to reschedule" is what happened, not what to do.
     r"\b(?:(?<!due )(?<!asked )(?<!wanted )(?<!requested )(?<!had )to (?:postpone|defer|delay|hold|reschedule)|"
-    r"better to|suggest\w*|recommend\w*|(?:un)?safe|risky|at risk)\b", re.I
+    r"better to|suggest\w*|recommend\w*|(?:un)?safe|risky|at risk|"
+    # "Which orders need a new agent?", but not "show the orders I need".
+    rf"{NOUN}\s+(?:(?!(?:i|we|you)\b)\w+\s+){{0,4}}?needs?)\b", re.I
 )
 
 # About one numbered order: its facts, as opposed to why it was judged GO/NO-GO.
@@ -73,8 +70,9 @@ _DETAIL_RE = re.compile(
     r"\b(status|where|address|phone|contact|customer|who|when|deadline|due|payment|amount|"
     r"details?|package|size|delivered|assigned|agent|ratings?|feedback|reviews?|comments?|info(?:rmation)?)\b", re.I
 )
-_EXPLAIN_RE = re.compile(
-    r"\b(why|explain|risk|no[- ]?go|go|decisions?|flagged|factors?|similar|like|before)\b", re.I
+_EXPLAIN_RE = re.compile(r"\b(why|explain|factors?|similar|like|before)\b", re.I)
+_PAST_RE = re.compile(
+    r"\b(?:past|previous|history|similar|why|explain|decisions?|like\s+(?:this|that|these))\b|\bbefore(?=\s*(?:[?.!]|$))", re.I
 )
 
 _PRESENCE_RE = re.compile(r"\b(?:online|offline|(?:un)?available|on duty|on shift)\b", re.I)
@@ -99,18 +97,23 @@ _AVERAGE_RE = re.compile(r"\b(average|avg|mean|overall)\b", re.I)
 
 
 def asks_for_advice(question: str) -> bool:
-    """Which orders to postpone, say: no record holds that, so listing them all
-    would answer something else."""
-    return bool(_ADVICE_RE.search(question))
+    """Which orders to postpone or can't be delivered, say: no record holds that,
+    so listing them all would answer something else."""
+    return bool(_ADVICE_RE.search(wording.TO_DELIVER_RE.sub(" ", question)) or wording.CANNOT_RE.search(question))
 
 
 def _asks_for_policy(question: str) -> bool:
-    # "Do I have any alerts?" asks for records; "do I escalate?" asks for a rule.
-    return analytics.is_policy_question(re.sub(r"\bdo (?:i|we) have\b", "have", question, flags=re.I))
+    # "Which orders should be delivered today?" asks for records, not for a rule.
+    return analytics.is_policy_question(wording.TO_DELIVER_RE.sub(" ", question))
 
 
-def _named_state(question: str) -> str | None:
-    return next((s for s, rx in _ORDER_STATE_RES.items() if rx.search(question)), None)
+def _orders_named(question: str, filters: dict) -> Lookup:
+    """The orders a question is about, by everything it says of them."""
+    status, state = wording.named_status(question), wording.named_state(question)
+    due = dates.by_deadline(question, filters)
+    if not (status or state or due) and _DUE_RE.search(question):
+        status = wording.OPEN  # "which orders are due?", with no date
+    return Lookup("orders", status, state, due)
 
 
 def _specific(question: str, filters: dict) -> Lookup | None:
@@ -120,7 +123,7 @@ def _specific(question: str, filters: dict) -> Lookup | None:
     if filters.get("order_number"):
         if _ACTIVITY_RE.search(question) and not re.search(r"\bwhat happened\b", question, re.I):
             return Lookup("activity")
-        if _DETAIL_RE.search(question) and not _EXPLAIN_RE.search(question):
+        if _DETAIL_RE.search(question) and not (_EXPLAIN_RE.search(question) or analytics.mentions_decisions(question)):
             return Lookup("order")
         return None
     if _asks_for_policy(question):
@@ -144,25 +147,34 @@ def _specific(question: str, filters: dict) -> Lookup | None:
             and not re.search(rf"\b{NOUN}\b", question, re.I):
         return Lookup("agents")
 
-    wants_contact = _CONTACT_RE.search(question) and not re.search(rf"\b{NOUN}\b", question, re.I)
-    if filters.get("customer") and (wants_contact or not analytics.counts(question)):
-        return Lookup("orders", analytics.named_status(question), _named_state(question))
-    state = _named_state(question)
-    if state and (_LIST_RE.search(question) or analytics.counts(question)) \
-            and re.search(rf"\b{NOUN}\b", question, re.I):
-        return Lookup("orders", analytics.named_status(question), state, bool(_DUE_RE.search(question)))
-    return None
+    orders = _orders_named(question, filters)
+    names_orders = re.search(rf"\b{NOUN}\b", question, re.I)
+    if filters.get("customer") and (not analytics.counts(question) or (_CONTACT_RE.search(question) and not names_orders)):
+        return orders
+    if not (orders.state or orders.by_deadline or orders.status == wording.OPEN) \
+            or analytics.named_group(question) or analytics.asks_for_rate(question):
+        return None
+    # "What should I deliver today?" is about orders without saying so.
+    wanted = names_orders and (_LIST_RE.search(question) or analytics.counts(question))
+    unsaid = wording.TO_DELIVER_RE.search(question) and re.search(r"\b(?:what|anything|how many)\b", question, re.I)
+    return orders if wanted or unsaid else None
 
 
 def _listing(question: str, filters: dict) -> Lookup | None:
     if filters.get("order_number") or _asks_for_policy(question):
         return None
-    # Decisions and comparisons with the past are answered from the decision log.
-    if re.search(r"\b(past|previous|history|similar|why)\b", question, re.I) or analytics.mentions_decisions(question):
+    # Explanations and comparisons with the past come from the decision log, and
+    # so does what else is asked about decisions.
+    decided = filters.get("decision") or filters.get("risk_level")
+    if _PAST_RE.search(question) or (analytics.mentions_decisions(question) and not decided):
         return None
-    due = bool(_DUE_RE.search(question)) and bool(filters.get("date_from"))
-    if _LIST_RE.search(question):
-        return Lookup("orders", analytics.named_status(question), by_deadline=due)
+    orders = _orders_named(question, filters)
+    if _LIST_RE.search(question) or (
+        _OPENS_WITH_ORDERS_RE.search(question) and (decided or orders != Lookup("orders"))
+        and not (analytics.asks_what_to_do(question) or analytics.asks_for_rate(question))
+        and not re.search(r"\b(?:if|when|need)\b", question, re.I)
+    ):
+        return orders
     if _AGENT_LIST_RE.search(question):
         return Lookup("agents")
     return None
@@ -183,21 +195,20 @@ def parse(question: str, filters: dict):
 
 # ── answers ──────────────────────────────────────────────────────────────────
 
-def _local(value: datetime) -> datetime:
-    value = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    return value.astimezone(_IST)
-
-
 def _day(value: datetime) -> str:
-    return f"{_local(value):%d %b %Y}"
+    return f"{dates.in_india(value):%d %b %Y}"
 
 
 def _moment(value: datetime) -> str:
-    return f"{_local(value):%d %b %Y, %H:%M} IST"
+    return f"{dates.in_india(value):%d %b %Y, %H:%M} IST"
 
 
 def _words(value: str) -> str:
     return value.replace("_", " ")
+
+
+def _plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
 def _heading(total: int, what: str) -> str:
@@ -257,52 +268,55 @@ def _order(lookup: Lookup, filters: dict, user):
 
 
 def _orders(lookup: Lookup, filters: dict, user):
+    from sqlalchemy import func
     from sqlalchemy.orm import joinedload
 
-    from app.models import Order
+    from app.models import Decision, Order
     from app.models.order import OrderStatus
     from app.rag import reasons
 
-    dated = Order.deadline if lookup.by_deadline else Order.created_at
-    q = analytics.in_scope(Order.query, filters, user, dated)
-    still_open = Order.status.in_([OrderStatus.PENDING, OrderStatus.IN_TRANSIT])
+    decided = filters.get("decision") or filters.get("risk_level")
+    # "NO-GO orders today" were decided today; "NO-GO orders that failed today" weren't.
+    by_decision = bool(decided) and not (lookup.status or lookup.state or lookup.by_deadline or lookup.reasons)
+    q = analytics.matching(Order.query, lookup, filters, user, by_decision)
     if lookup.status:
-        q = q.filter(Order.status == OrderStatus(lookup.status))
-    if lookup.state == "urgent":
-        q = q.filter(Order.is_urgent.is_(True))
-        if not (lookup.status or lookup.reasons):
-            q = q.filter(still_open)
-    elif lookup.state == "overdue":
-        q = q.filter(still_open, Order.deadline < datetime.now(timezone.utc))
-    elif lookup.state == "unassigned":
-        q = q.filter(Order.agent_id.is_(None))
-    elif lookup.state == "open":
-        q = q.filter(still_open)
+        q = q.filter(_status_is(lookup.status))
     if lookup.reasons:
         q = q.filter(
             Order.status.in_([OrderStatus(s) for s in reasons.STOPPED]),
             Order.failure_reason.in_(reasons.saved_as(lookup.reasons)),
         )
 
-    total = q.count()
+    tally = {s.value: n for s, n in q.with_entities(Order.status, func.count(Order.id)).group_by(Order.status)}
+    total = sum(tally.values())
     if lookup.reasons and not total and not lookup.state:
         # "None" alone would hide the orders stopped for other reasons.
-        return analytics.answer(analytics.Plan("count", "orders", lookup.status, reasons=lookup.reasons), filters, user)
-    status = lookup.status or (" or ".join(reasons.STOPPED) if lookup.reasons else None)
-    kind = " ".join(_words(w) for w in (lookup.state, status) if w)
-    what = f"{total} {kind + ' ' if kind else ''}order{'' if total == 1 else 's'}"
+        plan = analytics.Plan("count", "orders", lookup.status, reasons=lookup.reasons, by_deadline=lookup.by_deadline)
+        return analytics.answer(plan, filters, user)
+    shown = replace(lookup, status=lookup.status or (wording.FAILED_OR_POSTPONED if lookup.reasons else None))
+    kind = analytics.kind_of_order(shown, filters)
     scope = (f" {reasons.because(lookup.reasons)}" if lookup.reasons else "") + analytics.scope_text(filters, user)
     if lookup.by_deadline:
         scope = f" due{scope}"
+    dated = ""
+    if dates.given(filters) and not lookup.by_deadline:
+        dated = f"Orders are dated by when {'the AI decided' if by_decision else 'they were created'}."
+    late = _left_over(lookup, filters, user)
     if not total:
-        return _result(f"There are no {kind + ' ' if kind else ''}orders{scope}.", "orders", f"0 orders{scope}")
+        return _result(" ".join(filter(None, (f"There are no {kind}s{scope}.", late, dated))), "orders", f"0 {kind}s{scope}")
+    what = _plural(total, kind)
 
     # What needs doing soonest comes first; otherwise the newest.
-    order_by = Order.deadline.asc() if lookup.state in _ORDER_STATES or lookup.by_deadline else Order.created_at.desc()
-    rows = q.options(joinedload(Order.agent)).order_by(order_by, Order.id.desc()).limit(_MAX_ROWS).all()
+    soonest = lookup.state or lookup.by_deadline or lookup.status in (wording.OPEN, wording.UNDELIVERED)
+    rows = (
+        q.options(joinedload(Order.agent)).add_columns(Decision.risk_score)
+        .order_by(Order.deadline.asc() if soonest else Order.created_at.desc(), Order.id.desc()).limit(_MAX_ROWS).all()
+    )
     lines = []
-    for o in rows:
+    for o, risk in rows:
         bits = [_words(o.status.value) + (f" ({o.failure_reason})" if o.failure_reason else "")]
+        if decided:
+            bits.append(f"risk {risk} out of 100")
         if not filters.get("customer"):
             bits.append(o.customer_name)
         bits += [o.area, f"agent {o.agent.name}" if o.agent else "unassigned", f"deadline {_day(o.deadline)}"]
@@ -313,12 +327,43 @@ def _orders(lookup: Lookup, filters: dict, user):
         lines.append(f"- {o.order_number}: {', '.join(bits)}")
         if filters.get("customer"):
             lines.append(f"  Phone: {o.customer_phone or 'not recorded'}\n  Address: {o.customer_address}")
-    note = "" if lookup.state != "urgent" or status else "\nOnly orders still to be delivered are counted."
-    if lookup.reasons and filters.get("date_from"):
-        note = "\nOrders are dated by when they were created."
+    notes = []
+    if total > _MAX_ROWS and len(tally) > 1:
+        notes.append(f"By status: {analytics.by_status(tally)}.")
+    if lookup.state == "urgent" and not shown.status:
+        notes.append("Only orders still to be delivered are counted.")
+    notes += filter(None, (dated, late))
     return _result(
-        _heading(total, f"{what}{scope}") + "\n" + "\n".join(lines) + "\n" + note, "orders", f"{what}{scope}"
+        _heading(total, f"{what}{scope}") + "\n" + "\n".join(lines) + "\n" + "".join(f"\n{n}" for n in notes),
+        "orders", f"{what}{scope}",
     )
+
+
+def _status_is(status: str):
+    from app.models import Order
+    from app.models.order import OrderStatus
+
+    return Order.status.in_([OrderStatus(s) for s in wording.covers(status)])
+
+
+def _left_over(lookup: Lookup, filters: dict, user) -> str:
+    """Open orders from before the days asked about: "nothing to deliver today"
+    would be wrong with yesterday's still waiting."""
+    from app.models import Order
+
+    today, start = datetime.now(dates.IST).date().isoformat(), filters.get("date_from")
+    waiting = replace(lookup, status=lookup.status or wording.OPEN)
+    if not (
+        lookup.by_deadline and lookup.state != "overdue" and set(wording.covers(waiting.status)) <= set(wording.covers(wording.OPEN))
+        and start and start <= today <= filters.get("date_to", today)
+    ):
+        return ""
+    n = (
+        analytics.matching(Order.query, waiting, dates.undated(filters), user)
+        .filter(_status_is(waiting.status), Order.deadline < dates.midnight(start, dates.IST)).count()
+    )
+    kind = analytics.kind_of_order(waiting, filters)
+    return f"{_plural(n, kind)} from earlier days {'is' if n == 1 else 'are'} overdue." if n else ""
 
 
 def _agents(lookup: Lookup, filters: dict, user):
@@ -374,25 +419,21 @@ def _agents(lookup: Lookup, filters: dict, user):
     return _result(lead + "\n" + "\n".join(lines) + "\n", "agents", what)
 
 
-def _between(q, filters: dict, column):
-    return analytics.within_dates(q, filters, column)
-
-
 def _alerts(lookup: Lookup, filters: dict, user):
     from app.models import Notification
 
-    q = _between(Notification.query.filter(Notification.user_id == user.id), filters, Notification.created_at)
+    q = dates.within(Notification.query.filter(Notification.user_id == user.id), filters, Notification.created_at)
     if lookup.state == "unread":
         q = q.filter(Notification.is_read.is_(False))
     total, unread = q.count(), q.filter(Notification.is_read.is_(False)).count()
     if not total:
-        return _result(f"You have no {'unread ' if lookup.state else ''}alerts{analytics.dates_text(filters)}.", "notifications", "0 alerts")
+        return _result(f"You have no {'unread ' if lookup.state else ''}alerts{dates.in_words(filters)}.", "notifications", "0 alerts")
     rows = q.order_by(Notification.created_at.desc()).limit(_MAX_ROWS).all()
     lines = [
         f"- {_moment(n.created_at)}{'' if n.is_read else ' (unread)'}: {n.title}. {n.message}" for n in rows
     ]
     what = f"{total} alert{'' if total == 1 else 's'}"
-    lead = _heading(total, f"You have {what}{analytics.dates_text(filters)}, {unread} unread")
+    lead = _heading(total, f"You have {what}{dates.in_words(filters)}, {unread} unread")
     return _result(lead + "\n" + "\n".join(lines) + "\n", "notifications", what)
 
 
@@ -401,7 +442,7 @@ def _activity(lookup: Lookup, filters: dict, user):
     from app.models import AuditLog, EntityType, Order
     from app.rag.retrievers import area_scope
 
-    q = _between(AuditLog.query, filters, AuditLog.created_at)
+    q = dates.within(AuditLog.query, filters, AuditLog.created_at)
     if filters.get("order_number"):
         own = area_scope(user)
         order = db.session.query(Order.id).filter(Order.order_number == filters["order_number"])
@@ -413,7 +454,7 @@ def _activity(lookup: Lookup, filters: dict, user):
     if "agent_ids" in filters and user.is_manager:
         q = q.filter(AuditLog.actor_id.in_(filters["agent_ids"]))
     total = q.count()
-    about = f" for {filters['order_number']}" if filters.get("order_number") else analytics.dates_text(filters)
+    about = f" for {filters['order_number']}" if filters.get("order_number") else dates.in_words(filters)
     own = not user.is_manager and not filters.get("order_number")
     if not total:
         return _result(f"There is no recorded activity{' of yours' if own else ''}{about}.", "activity", "0 entries")

@@ -13,8 +13,9 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-from app.rag import analytics
-from app.rag.records import NOUN, asks_for_advice
+from app.rag import analytics, dates
+from app.rag.records import asks_for_advice
+from app.rag.wording import NOUN
 
 WORDS = (
     r"(?:wh?eath?er|climate|rain(?:s|y|e|ed|fall|n?ing|storms?)?|drizzl\w*|downpours?|storm\w*|"
@@ -111,14 +112,13 @@ def impact(filters: dict, user) -> dict:
 
     start = filters.get("date_from")
     older = start is not None and date.fromisoformat(start) < date.today() - timedelta(days=7)
-    undated = {k: v for k, v in filters.items() if k not in ("date_from", "date_to")}
     return {
         **get_weather_impact(
             "month" if older else "week",
             area=area_scope(user) or filters.get("area"),
             agent_ids=filters.get("agent_ids"),
         ),
-        "scope": analytics.scope_text(undated, user).strip() or "in all areas",
+        "scope": analytics.scope_text(dates.undated(filters), user).strip() or "in all areas",
     }
 
 
