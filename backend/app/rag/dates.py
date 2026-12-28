@@ -192,6 +192,11 @@ def is_today(filters: dict) -> bool:
     return start == filters.get("date_to") and start in (date.today().isoformat(), datetime.now(IST).date().isoformat())
 
 
+def last_days(count: int) -> dict:
+    today = date.today()
+    return {"date_from": (today - timedelta(days=count - 1)).isoformat(), "date_to": today.isoformat()}
+
+
 def undated(filters: dict) -> dict:
     return {key: value for key, value in filters.items() if key not in ("date_from", "date_to")}
 

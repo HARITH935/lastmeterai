@@ -53,7 +53,7 @@ def test_chat_does_not_hold_the_database_while_answering(app, monkeypatch):
     from app.models import User
     from app.services import chat_service
 
-    def _answer(user, question, history):
+    def _answer(user, question, history, otherwise=None):
         other = sqlite3.connect(db.engine.url.database, timeout=0.2)
         other.execute("UPDATE users SET name = name WHERE id = 1")
         other.commit()

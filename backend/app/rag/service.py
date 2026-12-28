@@ -142,6 +142,7 @@ def _route(state: dict) -> dict:
     if plan is None and earlier:
         plan, filters = database_query(earlier, filters, state["viewer"])
         plan = reasons.follow_up(plan, question, filters)
+    plan = plan or state["otherwise"]
     route = _database_route(plan) if plan else classify(question, filters).value
     return {**state, "filters": filters, "route": route, "plan": plan}
 
@@ -296,7 +297,7 @@ _pipeline = (
 ).with_config(run_name="rag")
 
 
-def answer_query(user, query: str, history: list[dict] | None = None) -> dict:
+def answer_query(user, query: str, history: list[dict] | None = None, otherwise=None) -> dict:
     """
     Parameters
     ----------
@@ -304,6 +305,8 @@ def answer_query(user, query: str, history: list[dict] | None = None) -> dict:
     query   : raw natural-language question
     history : earlier turns, oldest first, as {"role", "text"} — used only to
               make sense of follow-up questions
+    otherwise : the fixed query to run if the wording rules find none, for a
+                caller that knows what the question is about
 
     Returns
     -------
@@ -317,7 +320,7 @@ def answer_query(user, query: str, history: list[dict] | None = None) -> dict:
         is_manager=user is None or user.is_manager,
         area=getattr(user, "area", None),
     )
-    state = {"query": query, "history": history or [], "viewer": viewer}
+    state = {"query": query, "history": history or [], "viewer": viewer, "otherwise": otherwise}
     try:
         with trace_context():
             state = _pipeline.invoke(state)

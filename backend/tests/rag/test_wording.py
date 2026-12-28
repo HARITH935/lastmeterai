@@ -118,7 +118,7 @@ def test_states_and_risk():
     # What to do about orders isn't something saved about them.
     ("which orders can't be delivered today", None),
     ("Which NO-GO orders need rescheduling?", None),
-    ("which deliveries need a new agent today?", None),
+    ("which deliveries need a new agent today?", Lookup("reassign")),
     ("I need all failed orders", Lookup("orders", "failed")),
     ("show recent NO-GO decisions", None),  # from the decision log, with what the AI held against them
 ])
@@ -126,7 +126,9 @@ def test_which_query_answers(question, expected):
     assert _parse(question) == expected
 
 
-@pytest.mark.parametrize("words", ["compare go ", "my ", "today's ", "do i have "])
+@pytest.mark.parametrize("words", [
+    "compare go ", "my ", "today's ", "do i have ", "are all ", "how is ", "how much did ", "which reassign ", "suggest ", "agent ",
+])
 def test_a_long_message_cannot_hold_up_the_server(words):
     started = perf_counter()
     _parse((words * 12_000)[:12_000])

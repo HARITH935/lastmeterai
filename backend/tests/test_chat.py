@@ -3,14 +3,14 @@ Smoke tests — Module 11: AI Chat (A8 + A9)
 
 Covers:
   1.  Both roles can POST /api/chat/message (no 403 for agent or manager)
-  2.  earnings_query → context_data has cost-savings structure; reply is not [STUB]
+  2.  earnings_query → what was earned, from the database; reply is not [STUB]
   3.  area_risk      → context_data has zones list
   4.  order_status (agent)   → recent_orders all in agent's area
   5.  order_status (manager) → recent_orders may span multiple areas
   6.  postpone_query → context_data has no_go_candidates list
   7.  weather_query  → context_data has weather impact structure
-  8.  agent_performance → context_data has KPI structure
-  9.  reassign_suggestion → context_data has workload_by_area list
+  8.  agent_performance → the agent's own results, from the database
+  9.  reassign_suggestion → orders to move, from the database
   10. general intent  → context_data is empty dict
   11. Low-confidence message → intent reclassified to "general" (threshold=0.40)
   12. ChatHistory rows created: user row has intent; assistant row has context_data,
@@ -108,8 +108,8 @@ def run():
         check("intent_confidence > 0", (d.get("intent_confidence") or 0) > 0,
               f"got {d.get('intent_confidence')}")
         ctx = d.get("context_data") or {}
-        check("context_data has metrics section", "metrics" in ctx,
-              f"keys: {list(ctx.keys())}")
+        check("answered from the orders", ctx.get("rag_route") == "analytics" and "₹" in (d.get("reply") or ""),
+              f"got {d.get('reply')!r}")
         check("reply is not STUB (real or fallback)", not (d.get("reply") or "").startswith("[STUB]"),
               f"got {d.get('reply')!r}")
         check("model_loaded is True", d.get("model_loaded") is True,
@@ -215,10 +215,8 @@ def run():
         check("intent == reassign_suggestion", d.get("intent") == "reassign_suggestion",
               f"got {d.get('intent')!r}")
         ctx = d.get("context_data") or {}
-        check("context_data has workload_by_area", "workload_by_area" in ctx,
-              f"keys: {list(ctx.keys())}")
-        check("workload_by_area is a list", isinstance(ctx.get("workload_by_area"), list),
-              f"got type {type(ctx.get('workload_by_area'))}")
+        check("answered from the orders", ctx.get("rag_route") == "live_records" and "to suggest" in (d.get("reply") or ""),
+              f"got {d.get('reply')!r}")
 
         # ── 10. general ────────────────────────────────────────────────────────
         # "general" now falls through to the RAG pipeline (grounded, cited
@@ -344,8 +342,8 @@ def run():
             check("forced-fail earnings_query reply not STUB",
                   not reply_text.startswith("[STUB]"),
                   f"got {reply_text!r}")
-            check("forced-fail earnings_query reply mentions savings (₹)",
-                  "₹" in reply_text or "savings" in reply_text.lower(),
+            check("forced-fail earnings_query reply gives an amount (₹)",
+                  "₹" in reply_text,
                   f"got {reply_text!r}")
 
             # Weather: these are the AI's predictions, and weather with no decisions

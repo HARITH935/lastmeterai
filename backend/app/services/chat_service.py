@@ -20,8 +20,6 @@ from __future__ import annotations
 import uuid
 import logging
 
-from sqlalchemy import func
-
 from app.extensions import db
 from app.models import Order, Decision, User
 from app.models.chat_history import ChatHistory, MessageRole, ChatIntent
@@ -71,37 +69,11 @@ def _ctx_area_risk(_user) -> dict:
     return analytics_service.get_heatmap()
 
 
-def _ctx_reassign_suggestion(_user) -> dict:
-    """
-    Return pending-order count per area — workload map a manager can use to
-    decide where to redistribute.  Not filtered by role; this intent is only
-    meaningful to managers, but the data itself is not sensitive.
-    """
-    rows = (
-        db.session.query(Order.area, func.count(Order.id).label("pending"))
-        .filter(Order.status == OrderStatus.PENDING)
-        .group_by(Order.area)
-        .order_by(func.count(Order.id).desc())
-        .all()
-    )
-    return {
-        "workload_by_area": [
-            {"area": r.area, "pending_orders": r.pending}
-            for r in rows
-        ],
-    }
-
-
 def _ctx_weather_query(user, message_text: str) -> dict:
     """An agent gets their own area only; a manager any area or agent they name."""
     from app.rag import weather
     from app.rag.router import extract_filters, resolve_agent
     return weather.impact(resolve_agent(message_text, extract_filters(message_text)), user)
-
-
-def _ctx_agent_performance(_user) -> dict:
-    from app.services import analytics_service
-    return analytics_service.get_kpi("week")
 
 
 def _ctx_postpone_query(user) -> dict:
@@ -149,8 +121,6 @@ _CONTEXT_FETCHERS = {
     ChatIntent.ORDER_STATUS:          _ctx_order_status,
     ChatIntent.EARNINGS_QUERY:        _ctx_earnings_query,
     ChatIntent.AREA_RISK:             _ctx_area_risk,
-    ChatIntent.REASSIGN_SUGGESTION:   _ctx_reassign_suggestion,
-    ChatIntent.AGENT_PERFORMANCE:     _ctx_agent_performance,
     ChatIntent.POSTPONE_QUERY:        _ctx_postpone_query,
     ChatIntent.GENERAL:               _ctx_general,
 }
@@ -159,8 +129,33 @@ _CONTEXT_FETCHERS = {
 # ── Main handler ───────────────────────────────────────────────────────────────
 
 # These read from sources the numbers queries don't have, unless the question is
-# about orders or decisions in some weather, or stopped for some reason.
+# about what was earned, orders or decisions in some weather, or orders stopped
+# for some reason. "How much did we save?" is an earnings query too.
 _KEEPS_OWN_REPLY = (ChatIntent.EARNINGS_QUERY, ChatIntent.WEATHER_QUERY)
+
+
+def _topic(plan) -> str:
+    """The intent shown for a question that one of RAG's fixed queries answers."""
+    from app.rag.records import Lookup
+
+    if isinstance(plan, Lookup):
+        return ChatIntent.REASSIGN_SUGGESTION if plan.kind == "reassign" else ChatIntent.GENERAL
+    if plan.metric == "earnings" or (plan.metric == "payment_total" and plan.status == "delivered"):
+        return ChatIntent.EARNINGS_QUERY
+    return ChatIntent.AGENT_PERFORMANCE if plan.metric == "performance" and plan.group == "agent" else ChatIntent.GENERAL
+
+
+def _query_for(intent: str, question: str, filters: dict):
+    """The fixed query for a question the classifier places but no wording rule
+    knows, unless it asks for a policy."""
+    from app.rag import analytics
+    from app.rag.records import Lookup
+
+    if filters.get("order_number") or analytics.is_policy_question(question) or analytics.names_rule(question):
+        return None
+    if intent == ChatIntent.REASSIGN_SUGGESTION:
+        return Lookup("reassign")
+    return analytics.Plan("performance", "orders", group="agent", everyone=True)
 
 
 def _recent_turns(user, session_id: str, before_id: int) -> list[dict]:
@@ -231,15 +226,21 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
     # Counts, rankings and record lookups go to RAG's fixed queries whatever the
     # intent, so this chat and the dashboard assistant never give two answers to
     # one question.
-    filters = extract_filters(message_text)
+    filters, by_rag, otherwise = extract_filters(message_text), False, None
     if weather.asks_for_numbers(message_text, filters):
         if effective_intent != ChatIntent.WEATHER_QUERY:
             # The wording decided this, so the classifier's score isn't about it.
             effective_intent, confidence, threshold_applied = ChatIntent.WEATHER_QUERY, 0.0, False
     elif (plan := database_query(message_text, filters, user)[0]) is not None and (
-        reasons.covered(plan) or effective_intent not in _KEEPS_OWN_REPLY
+        reasons.covered(plan) or effective_intent not in _KEEPS_OWN_REPLY or _topic(plan) != ChatIntent.GENERAL
     ):
-        effective_intent = ChatIntent.GENERAL
+        by_rag, topic = True, _topic(plan)
+        if topic not in (effective_intent, ChatIntent.GENERAL):
+            confidence, threshold_applied = 0.0, False
+        effective_intent = topic
+    elif effective_intent in (ChatIntent.AGENT_PERFORMANCE, ChatIntent.REASSIGN_SUGGESTION):
+        by_rag, otherwise = True, _query_for(effective_intent, message_text, filters)
+        effective_intent = effective_intent if otherwise else ChatIntent.GENERAL
     elif effective_intent == ChatIntent.WEATHER_QUERY and (
         weather.asks_for_rule(message_text)
         # "How bad is the traffic?", which the classifier takes for weather.
@@ -263,7 +264,9 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
 
     # 3. Fetch context data
     try:
-        if effective_intent == ChatIntent.WEATHER_QUERY:
+        if by_rag:
+            context_data = {}  # filled in with the answer below
+        elif effective_intent == ChatIntent.WEATHER_QUERY:
             context_data = _ctx_weather_query(user, message_text)
         else:
             context_data = _CONTEXT_FETCHERS.get(effective_intent, _ctx_general)(user)
@@ -271,14 +274,15 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
         log.warning("Context fetch failed for intent %r: %s", effective_intent, exc)
         context_data = {"error": "context fetch failed", "detail": str(exc)}
 
-    # 4. Generate reply. "general" (no confident intent match) falls through
-    #    to the RAG pipeline instead of a static canned reply — grounded,
-    #    cited answers from SOP docs / decision history / live SHAP data.
+    # 4. Generate reply. "general" (no confident intent match), and anything
+    #    a fixed query answers, goes to the RAG pipeline instead of a static
+    #    canned reply — grounded, cited answers from the database / SOP docs /
+    #    decision history / live SHAP data.
     #    Every other intent keeps its existing fast, structured Gemini reply.
     user_role = "manager" if user.is_manager else "agent"
-    if effective_intent == ChatIntent.GENERAL:
+    if by_rag or effective_intent == ChatIntent.GENERAL:
         from app.rag.service import answer_query
-        rag_result = answer_query(user, message_text, _recent_turns(user, session_id, user_row.id))
+        rag_result = answer_query(user, message_text, _recent_turns(user, session_id, user_row.id), otherwise)
         reply = rag_result["answer"]
         gemini_tokens = rag_result["tokens_used"]
         context_data = {

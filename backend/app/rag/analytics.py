@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from app.rag import dates, wording
 
@@ -65,6 +65,35 @@ _PERFORMANCE_RE = re.compile(
     re.I,
 )
 
+# "How are my agents performing?" and "Ravi's stats" want everyone it names, not
+# only the best and the worst.
+_HOW_DOING_RE = re.compile(
+    r"\bhow\s+(?:(?:well|good|bad|badly)\s+)?(?:is|are|am|was|were|did|do|does|has|have)\s+"
+    r"(?P<whom>(?:[\w'’-]+\s+){1,6}?)(?:been\s+)?(?:perform\w*|doing|do|done)\b", re.I
+)
+_REPORT_RE = re.compile(r"\b(?P<whom>(?:[\w'’-]+\s+){0,3}?)(?:performance|(?:delivery\s+)?(?:stats|statistics))\b", re.I)
+_AGENTS_RE = re.compile(r"\b(?:agents?|drivers?|riders?|team|staff|everyone|everybody)(?:['’]s?)?\b", re.I)
+_AREAS_RE = re.compile(r"\bareas?\b", re.I)
+_ME_RE = re.compile(r"\b(?:i|my|we|our)\b", re.I)
+
+# "Were all orders delivered?" wants a yes or no. "What are all the delivered
+# orders?" doesn't, and neither does "were all failed orders …", whose status
+# says which orders are meant.
+_NOT_YES_NO_RE = re.compile(r"\b(?:what|which|who|whose|how|why|when|where|show|list|give|find|should|if)\b", re.I)
+_ALL_RE = re.compile(
+    r"\b(?:were|was|are|is|have|has|had|did|do|does)(?:n['’]?t)?\s+(?:[\w'’-]+\s+){0,3}?"
+    rf"(?:everything\b|(?:all|every|each)\s+(?P<which>(?:[\w'’-]+\s+){{0,5}}?){wording.NOUN}\b)", re.I
+)
+
+# What an agent earns is the value of what they delivered, as on the Earnings page.
+_EARN_RE = re.compile(
+    r"\b(?:earn(?:s|ed|ings?)?|income|commissions?|payouts?|(?:my|our|(?:agents?|drivers?)['’]?s?)\s+pay"
+    r"|how\s+(?:much|many\s+rupees)(?:\s+money)?\s+(?:did|do|does|have|has|had|will|can|could|would|am|are|is)\s+"
+    r"(?:[\w'’-]+\s+){1,3}?(?:make|made|making))\b", re.I
+)
+_NOT_AMOUNT_RE = re.compile(r"\b(?:why|when|how\s+(?:can|do|does|to|should|is|are))\b", re.I)
+_EARNERS_RE = re.compile(r"\bwho\b|\b(?:agents?|drivers?)['’]?s?\s+(?:earnings?|income|pay)\b", re.I)
+
 # Tolerates the usual misspellings ("coustomer", "custmer").
 _CUSTOMER_RE = re.compile(r"\bc[ou]{1,2}st[aeou]?m[aeo]?rs?\b", re.I)
 _FREQUENT_RE = re.compile(r"\b(?:frequent\w*|regular|repeat|loyal|most|more|top|best|highest)\b", re.I)
@@ -85,13 +114,14 @@ GROUPS = frozenset({
 })
 
 _MAX_ROWS = 10
+_SMALLEST = frozenset({"fewest", "lowest", "least"})
 # Below this many finished orders each, a success rate is mostly luck.
 _SMALL_SAMPLE = 10
 
 
 @dataclass(frozen=True)
 class Plan:
-    metric: str                 # one of METRICS, "weather" or "unrecorded"
+    metric: str                 # one of METRICS, "earnings", "all", "weather" or "unrecorded"
     subject: str                # decisions | orders
     status: str | None = None   # from wording.named_status, when subject is orders
     group: str | None = None    # one of GROUPS
@@ -100,6 +130,7 @@ class Plan:
     reasons: tuple[str, ...] = ()  # kinds in reasons.REASONS, or reasons.UNKNOWN
     state: str | None = None    # from wording.named_state, when subject is orders
     by_deadline: bool = False   # dates in the question mean "due", not "placed"
+    everyone: bool = False      # performance of each one, not only the best and worst
 
 
 def quotes_reasons(plan) -> bool:
@@ -149,6 +180,44 @@ def named_group(query: str) -> str | None:
     return _group(query) or ("customer" if re.search(r"\b(?:which|what|by|per|each|every)\s+customers?\b", query, re.I) else None)
 
 
+def _performance_asked(query: str, filters: dict) -> Plan | None:
+    for m in (_HOW_DOING_RE.search(query), _REPORT_RE.search(query)):
+        if m is None:
+            continue
+        # "How is the traffic doing?" and "app performance" are about something else.
+        if _AREAS_RE.search(m["whom"]):
+            return Plan("performance", "orders", group="area", everyone=True)
+        if filters.get("agent_ids") or _AGENTS_RE.search(m["whom"]) or _ME_RE.fullmatch(m["whom"].strip()):
+            return Plan("performance", "orders", group="agent", everyone=True)
+    if m := _PERFORMANCE_RE.search(query):
+        by_area = (m["who"] or "").lower().startswith("area")
+        return Plan("performance", "orders", group="area" if by_area else "agent")
+    return None
+
+
+def earnings_asked(query: str, filters: dict) -> Plan | None:
+    if not _EARN_RE.search(query) or _NOT_AMOUNT_RE.search(query) or _RULE_RE.search(query):
+        return None
+    group = _group(query) or ("agent" if _EARNERS_RE.search(query) else "day" if _TREND_RE.search(query) else None)
+    superlative = _SUPERLATIVE_RE.search(query)
+    return Plan(
+        "payment_total" if group else "earnings", "orders", "delivered", group,
+        bool(superlative and superlative.group(1).lower() in _SMALLEST),
+        state=wording.named_state(query), by_deadline=dates.by_deadline(query, filters),
+    )
+
+
+def asks_if_all(query: str, filters: dict) -> Plan | None:
+    """The query for "were all orders delivered?", which wants a yes or no."""
+    m = _ALL_RE.search(query)
+    if not m or filters.get("order_number") or _NOT_YES_NO_RE.search(query):
+        return None
+    status = wording.named_status(query)
+    if status in (None, wording.OPEN) or (m["which"] and wording.named_status(f"{m['which']} orders")):
+        return None
+    return Plan("all", "orders", status, state=wording.named_state(query), by_deadline=dates.by_deadline(query, filters))
+
+
 def parse(query: str, filters: dict) -> Plan | None:
     """The query this question maps to, or None if it isn't a numbers question."""
     if filters.get("order_number"):
@@ -157,10 +226,8 @@ def parse(query: str, filters: dict) -> Plan | None:
     status, state = wording.named_status(query), wording.named_state(query)
     decisions, about_orders = mentions_decisions(query), bool(_ORDER_RE.search(query))
     due = about_orders and dates.by_deadline(query, filters)
-    performance = _PERFORMANCE_RE.search(query)
-    if performance and not (status or decisions or _COUNT_RE.search(query)):
-        by_area = (performance.group("who") or "").lower().startswith("area")
-        return Plan("performance", "orders", group="area" if by_area else "agent")
+    if not (status or decisions or _COUNT_RE.search(query)) and (plan := _performance_asked(query, filters)):
+        return plan
 
     # "Should be delivered today" is about orders; "should I deliver?" asks for a rule.
     rest = wording.TO_DELIVER_RE.sub(" ", query)
@@ -207,7 +274,7 @@ def parse(query: str, filters: dict) -> Plan | None:
     subject = "decisions" if about_decisions or (metric == "avg_risk" and of_all_orders) else "orders"
     if metric == "rate" and subject == "orders" and status is None:
         return None
-    ascending = bool(superlative and superlative.group(1).lower() in {"fewest", "lowest", "least"})
+    ascending = bool(superlative and superlative.group(1).lower() in _SMALLEST)
     return Plan(metric, subject, status, group, ascending, state=state, by_deadline=due)
 
 
@@ -380,6 +447,20 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
         return weather.answer(filters, user)
     if plan.metric == "unrecorded":
         return reasons.unrecorded(plan), []
+    if plan.metric == "earnings":
+        return _earnings(plan, filters, user)
+    if plan.everyone and plan.group == "agent" and _own_only(user):
+        others = _names_others(filters, user)
+        text, sources = _everyones_performance(plan, _own(filters, user), user)
+        return ("You can only see your own performance.\n\n" if others else "") + text, sources
+    if plan.everyone:
+        return _everyones_performance(plan, filters, user)
+    return _answer(plan, filters, user)
+
+
+def _answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
+    from app.rag import reasons, weather
+
     scope, among = scope_text(filters, user), ""
 
     if plan.subject == "decisions":
@@ -412,7 +493,7 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
         if plan.by_deadline:
             scope = f" due{scope}"
             basis = "Orders are dated by their deadline, in Indian time."
-        if others != "order" or plan.by_deadline:
+        if others != "order" or plan.by_deadline or plan.metric == "all":
             among = f" of {others}s"
         if filters.get("decision") or filters.get("risk_level") or plan.group == "decision":
             basis += " The AI's decision is its latest one on each order."
@@ -446,8 +527,10 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
         text = _all_reasons(plan, rows, label, scope)
     elif plan.subject == "orders" and plan.reasons:
         text = _for_reasons(plan, rows, others, scope)
+    elif plan.metric == "all":
+        text = _whether_all(rows, is_hit, others, named, scope)
     elif plan.metric == "performance":
-        text = _performance(plan, rows, among, scope)
+        text = _performance(plan, rows, among, scope, filters, user)
     elif plan.metric == "factors":
         text = _factors(rows, is_hit, label, scope, reasons.factors(plan.reasons))
     elif plan.group and (plan.metric != "count" or any(is_hit(r) for r in rows)):
@@ -564,9 +647,97 @@ def _all_reasons(plan: Plan, rows: list, label: str, scope: str) -> str:
     return f"{lead}{_plural(len(rows), label)}{scope}, by saved reason{note}:\n{lines}\n"
 
 
-def _performance(plan: Plan, rows: list, among: str, scope: str) -> str:
+def _whether_all(rows: list, is_hit, others: str, named: str, scope: str) -> str:
+    hits, total = sum(1 for r in rows if is_hit(r)), len(rows)
+    if hits == total:
+        return f"Yes, all {total} {others}s{scope} are {named}." if total > 1 else f"Yes, the only {others}{scope} is {named}."
+    rest = by_status(Counter(r.status.value for r in rows if not is_hit(r)))
+    if not hits:
+        return f"No, none of the {_plural(total, others)}{scope} {'are' if total > 1 else 'is'} {named}: {rest}."
+    return f"No, {hits} of {_plural(total, others)}{scope} {'are' if hits > 1 else 'is'} {named}. The other {total - hits}: {rest}."
+
+
+# ── one person's own numbers ─────────────────────────────────────────────────
+
+def _own_only(user) -> bool:
+    return user is not None and not user.is_manager
+
+
+def _names_others(filters: dict, user) -> bool:
+    return "agent_ids" in filters and filters["agent_ids"] != [user.id]
+
+
+def _own(filters: dict, user) -> dict:
+    return {**filters, "agent_ids": [user.id], "agent_label": "you"}
+
+
+def _earnings(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
+    """The value of what was delivered, and what delivering the rest would add."""
+    own, today = _own_only(user), date.today().isoformat()
+    lead = "You can only see your own earnings.\n\n" if own and _names_others(filters, user) else ""
+    if own:
+        filters = _own(filters, user)
+    end = filters.get("date_to")
+    running = not end or end >= today
+    ahead = plan.by_deadline and filters.get("date_from", "") > datetime.now(dates.IST).date().isoformat()
+
+    still_open = replace(plan, status=wording.OPEN)
+    rows = _order_rows(plan, filters, user)
+    # Whatever is delivered next counts, however long ago it was placed or due.
+    others = filters if ahead else {**dates.undated(filters), **({"date_to": end} if plan.by_deadline and end else {})}
+    waiting = _order_rows(still_open, others, user)
+    done = [r for r in rows if r.status.value == "delivered"]
+    waiting = [r for r in waiting if r.status.value in wording.covers(wording.OPEN)]
+
+    when = (" from orders due" if plan.by_deadline else "") + (dates.in_words(filters) if own else scope_text(filters, user))
+    parts = []
+    if done or not ahead:
+        amount = f"₹{sum(r.payment_amount for r in done):,.0f}" + (" so far" if running else "")
+        if done:
+            why = f"from {_plural(len(done), kind_of_order(plan, filters))}"
+        else:
+            days = " that day" if filters.get("date_from") == end else " in that time"
+            which = f" {'due' if plan.by_deadline else 'created'}{days}" if dates.given(filters) else ""
+            why = f"because no {kind_of_order(plan, filters, with_status=False)}{which} has been delivered{' yet' if running else ''}"
+        parts.append(f"{'Your earnings' if own else 'Earnings'}{when}: {amount}, {why}.")
+    if running and waiting:
+        kind, worth = kind_of_order(still_open, filters), f"₹{sum(r.payment_amount for r in waiting):,.0f}"
+        those = f"all {len(waiting)} {kind}s" if len(waiting) > 1 else f"the 1 {kind}"
+        due = f" due{dates.in_words(filters)}" if ahead else ""
+        parts.append(f"Delivering {those}{due} would {'earn' if ahead else 'add'} {worth}.")
+    elif running:
+        due = f" due{dates.in_words(filters)}" if ahead else ""
+        parts.append(f"There are no {kind_of_order(still_open, filters)}s{due} left to deliver.")
+
+    basis = "Earnings are the value of delivered orders. The app doesn't save pay or commission."
+    basis += " Orders are dated by " + ("their deadline, in Indian time." if plan.by_deadline else "when they were created.")
+    sources = [{"citation": "sql:orders", "description": f"Live database — {_plural(len(done), 'delivered order')}{when}"}]
+    return f"{lead}{' '.join(parts)} [sql:orders]\n\n{basis}", sources
+
+
+# ── how well deliveries went ─────────────────────────────────────────────────
+
+def _everyones_performance(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
+    """On a Monday morning "this week" holds nothing to compare yet, so the
+    answer goes back as far as a week does, and says so."""
+    def finished(within: dict) -> bool:
+        return any(r.status.value in ("delivered", "failed") for r in _order_rows(plan, within, user))
+
+    lead, recent = "", dates.last_days(7)
+    start, today = filters.get("date_from", ""), recent["date_to"]
+    if recent["date_from"] < start <= today <= filters.get("date_to", today):
+        wider = {**filters, **recent}
+        if not finished(filters) and finished(wider):
+            lead = f"No order{dates.in_words(filters)} has been delivered or failed yet, so this covers the last 7 days.\n\n"
+            filters = wider
+    text, sources = _answer(plan, filters, user)
+    return lead + text, sources
+
+
+def _performance(plan: Plan, rows: list, among: str, scope: str, filters: dict, user) -> str:
     """Highest and lowest delivery success, naming everyone tied at each end:
-    picking one of five equals would single someone out arbitrarily."""
+    picking one of five equals would single someone out arbitrarily. Everyone in
+    between is named too if `plan.everyone`."""
     groups = defaultdict(list)
     for r in rows:
         name = getattr(r, plan.group)
@@ -583,24 +754,66 @@ def _performance(plan: Plan, rows: list, among: str, scope: str) -> str:
     def names_at(rate: float) -> str:
         return ", ".join(f"{n} ({delivered[n]} of {len(groups[n])})" for n in sorted(by_rate[rate]))
 
-    high, low = max(by_rate), min(by_rate)
+    ranked = sorted(by_rate, reverse=True)
+    high, low = ranked[0], ranked[-1]
+    if plan.everyone and plan.group == "agent" and len(groups) == 1 and "agent_ids" in filters:
+        return _one_performance(rows, next(iter(groups)), scope_text({**filters, "agent_label": None}, user), _own_only(user))
     lines = [f"Delivery success{among} by {plan.group}{scope}, as delivered out of finished orders:"]
     if high == low:
         lines.append(f"- All at {high:.0%}: {names_at(high)}")
     else:
         lines.append(f"- Highest, {high:.0%}: {names_at(high)}")
+        if plan.everyone:
+            lines += [f"- {rate:.0%}: {names_at(rate)}" for rate in ranked[1:-1]]
         lines.append(f"- Lowest, {low:.0%}: {names_at(low)}")
 
     if low < 1:
         failed = [r for name in by_rate[low] for r in groups[name] if r.status.value == "failed"]
         top = _reasons_by_count(failed)[:3]
         lines.append("- Why the lowest group's deliveries failed: " + ", ".join(f"{r} ({n})" for r, n in top))
+    if plan.everyone and (idle := _unfinished(plan, groups, filters)):
+        lines.append(f"- Nothing delivered or failed: {', '.join(idle)}")
 
     if min(len(g) for g in groups.values()) < _SMALL_SAMPLE:
         lines.append(
             f"\nSome have fewer than {_SMALL_SAMPLE} finished orders, too few to judge anyone "
             "fairly. Treat this as a starting point."
         )
+    return "\n".join(lines) + "\n"
+
+
+def _unfinished(plan: Plan, groups: dict, filters: dict) -> list[str]:
+    """Agents or areas a ranking leaves out, so none is missed without a word."""
+    from app.extensions import db
+    from app.models import Order, User
+    from app.models.user import UserRole
+
+    if plan.group == "area":
+        everyone = [filters["area"]] if filters.get("area") else Order.VALID_AREAS
+    else:
+        q = db.session.query(User.name).filter(User.role == UserRole.AGENT, User.is_active.is_(True))
+        if filters.get("area"):
+            q = q.filter(User.area == filters["area"])
+        if "agent_ids" in filters:
+            q = q.filter(User.id.in_(filters["agent_ids"]))
+        everyone = [name for (name,) in q]
+    return sorted(set(everyone) - set(groups))
+
+
+def _one_performance(rows: list, name: str, scope: str, own: bool) -> str:
+    rows = [r for r in rows if r.agent == name]
+    finished = [r for r in rows if r.status.value in ("delivered", "failed")]
+    failed = [r for r in finished if r.status.value == "failed"]
+    good = len(finished) - len(failed)
+    lines = [
+        f"{'You' if own else name} delivered {good} of {_plural(len(finished), 'finished order')}{scope} ({good / len(finished):.0%})."
+    ]
+    if failed:
+        lines.append(f"- Why the {'other' if len(failed) == 1 else 'others'} failed: {_top_reasons(failed)}")
+    if len(rows) > len(finished):
+        lines.append(f"- Not finished: {by_status(Counter(r.status.value for r in rows if r.status.value not in ('delivered', 'failed')))}")
+    if len(finished) < _SMALL_SAMPLE:
+        lines.append(f"\nThat is fewer than {_SMALL_SAMPLE} finished orders, too few to judge fairly.")
     return "\n".join(lines) + "\n"
 
 

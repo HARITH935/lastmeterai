@@ -15,6 +15,7 @@ chats are never read here.
 from __future__ import annotations
 
 import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
@@ -23,7 +24,7 @@ from app.rag.wording import NOUN
 
 _MAX_ROWS = 10
 
-KINDS = frozenset({"order", "orders", "agents", "alerts", "activity", "feedback"})
+KINDS = frozenset({"order", "orders", "agents", "alerts", "activity", "feedback", "reassign"})
 STATES = frozenset({"urgent", "overdue", "unassigned", "open", "online", "offline", "unread"})
 
 
@@ -86,6 +87,24 @@ _AGENT_LIST_RE = re.compile(
     r"|\b(?:agent|driver)\s+(?:in|for|of|covering)\b", re.I
 )
 
+# "Suggest reassignments", "who should take over the Velachery deliveries?": which
+# orders to move now. When or how to do it is in the policies, and who already
+# did is in the activity log.
+_REASSIGN = r"re-?(?:assign|allocat|distribut|balanc)\w*"
+_TO_ANOTHER = (
+    rf"take\s+over|(?:to|needs?)\s+(?:an?\s+|the\s+)?(?:another|other|new|different|free|less\s+(?:loaded|busy))\s+agents?"
+    rf"|(?:handle|take)\s+(?:on\s+)?more\s+{NOUN}"
+)
+_REASSIGN_RE = re.compile(
+    rf"\b(?:suggest\w*|recommend\w*|propos\w*|help|which|what|who|any|move)\b[^.?!]{{0,80}}?\b(?:{_REASSIGN}|{_TO_ANOTHER})\b"
+    rf"|^\W*(?:(?:please|can\s+you|could\s+you)\s+)?{_REASSIGN}\b", re.I
+)
+_NOT_REASSIGN_RE = re.compile(
+    r"\b(?:was|were|been|got|already|has|have|had|who)\s+(?:\w+\s+)?reassigned|\breassigned\s+(?:by|today|yesterday|last|this)\b"
+    r"|\bwho\s+(?:can|may|is\s+able\s+to|gets\s+to)\s+reassign"
+    r"|\b(?:how|when|why|if|mean\w*|happens?|postpon\w*)\b", re.I
+)
+
 _ALERT_RE = re.compile(r"\b(alerts?|notifications?)\b", re.I)
 _ACTIVITY_RE = re.compile(
     r"\b(?:recent|latest|today'?s|show|my|team)\b.*\b(?:activity|activities|changes|actions)\b"
@@ -105,6 +124,14 @@ def asks_for_advice(question: str) -> bool:
 def _asks_for_policy(question: str) -> bool:
     # "Which orders should be delivered today?" asks for records, not for a rule.
     return analytics.is_policy_question(wording.TO_DELIVER_RE.sub(" ", question))
+
+
+def asks_to_reassign(question: str) -> bool:
+    # "Who is available to take more orders?" is about who is on duty.
+    return bool(
+        _REASSIGN_RE.search(question) and not _NOT_REASSIGN_RE.search(question)
+        and not _PRESENCE_RE.search(question) and not analytics.names_rule(question)
+    )
 
 
 def _orders_named(question: str, filters: dict) -> Lookup:
@@ -187,9 +214,14 @@ def parse(question: str, filters: dict):
 
     if weather.asks_for_numbers(question, filters):
         return analytics.Plan("weather", "decisions")
+    if asks_to_reassign(question) and not filters.get("order_number"):
+        return Lookup("reassign")
     if asks_for_advice(question) and not filters.get("order_number"):
         return None
-    found = _specific(question, filters) or analytics.parse(question, filters) or _listing(question, filters)
+    found = (
+        analytics.asks_if_all(question, filters) or analytics.earnings_asked(question, filters)
+        or _specific(question, filters) or analytics.parse(question, filters) or _listing(question, filters)
+    )
     return reasons.narrow(found, question, filters)
 
 
@@ -224,7 +256,7 @@ def _result(text: str, table: str, description: str) -> tuple[str, list[dict]]:
 def answer(lookup: Lookup, filters: dict, user) -> tuple[str, list[dict]]:
     return {
         "order": _order, "orders": _orders, "agents": _agents,
-        "alerts": _alerts, "activity": _activity, "feedback": _feedback,
+        "alerts": _alerts, "activity": _activity, "feedback": _feedback, "reassign": _reassign,
     }[lookup.kind](lookup, filters, user)
 
 
@@ -485,3 +517,70 @@ def _feedback(lookup: Lookup, filters: dict, user):
         f"averaging {sum(ratings) / total:.1f} of 5, lowest first"
     ))
     return _result(lead + "\n" + "\n".join(lines) + "\n", "orders", f"{total} ratings")
+
+
+def _reassign(lookup: Lookup, filters: dict, user):
+    """Orders worth moving now. The app only lets an order go to an active agent
+    in its own area, so nothing else is ever suggested."""
+    from app.models import Order, User
+    from app.models.order import OrderStatus
+    from app.models.user import UserRole
+
+    if not user.is_manager:
+        return "Only a manager can reassign orders. If you can't deliver one, tell your manager.", []
+
+    active = User.query.filter(User.role == UserRole.AGENT, User.is_active.is_(True))
+    waiting = Order.query.filter(Order.status.in_([OrderStatus.PENDING, OrderStatus.IN_TRANSIT]))
+    if filters.get("area"):
+        active, waiting = active.filter(User.area == filters["area"]), waiting.filter(Order.area == filters["area"])
+    waiting = waiting.order_by(Order.deadline, Order.id).all()
+    team = defaultdict(list)
+    for agent in active.order_by(User.name):
+        team[agent.area].append(agent)
+    load = Counter(o.agent_id for o in waiting)
+    before = dict(load)
+
+    def has(agent) -> str:
+        return f"{agent.name}, who has {_plural(before.get(agent.id, 0), 'open order')}"
+
+    # Orders nobody can deliver come before evening out who has how many.
+    asked = [o for o in waiting if "agent_ids" not in filters or o.agent_id in filters["agent_ids"]]
+    cover = {area: {a.id for a in agents} for area, agents in team.items()}
+    moves = []
+    for o in sorted(asked, key=lambda o: o.agent_id in cover.get(o.area, {})):
+        left_out, spare = o.agent_id not in cover.get(o.area, {}), min(team[o.area], key=lambda a: load[a.id], default=None)
+        # An order on its way stays with whoever is carrying it.
+        if not left_out and (o.status != OrderStatus.PENDING or load[o.agent_id] - load[spare.id] < 2):
+            continue
+        due = f"{o.order_number} ({o.area}, deadline {_day(o.deadline)}{', overdue' if _is_overdue(o) else ''})"
+        holder = o.agent.name if o.agent else None
+        if spare is None:
+            moves.append(f"- {due}: no active agent covers {o.area}, so it needs one there first")
+            continue
+        now = "unassigned" if holder is None else f"{holder} can't take it" if left_out else f"{holder} has {before[o.agent_id]} open orders"
+        moves.append(f"- {due}: {now}. Give it to {has(spare)}")
+        load[o.agent_id] -= 1
+        load[spare.id] += 1
+
+    scope = analytics.scope_text(dates.undated(filters), user)
+    rule = "An order can only go to an active agent in its own area."
+    if moves:
+        what = _plural(len(moves), "reassignment")
+        return _result(
+            _heading(len(moves), f"{what} to suggest{scope}, soonest deadline first") + "\n" + "\n".join(moves[:_MAX_ROWS]) + f"\n\n{rule}",
+            "orders", f"{_plural(len(asked), 'open order')}{scope}",
+        )
+    if not asked:
+        return _result(f"There are no open orders{scope} to reassign.", "orders", f"0 open orders{scope}")
+
+    areas = {o.area for o in asked}
+    alone = all(len(team[area]) == 1 for area in areas)
+    where = f"{next(iter(areas))} has" if len(areas) == 1 else "every area with open orders has"
+    why = f"{where} only one" if alone else "agents who share an area already have about the same number of open orders"
+    busiest = sorted((a for area in areas for a in team[area] if load[a.id]), key=lambda a: (-load[a.id], a.name))[:3]
+    names = ", ".join(f"{a.name} ({a.area}, {_plural(load[a.id], 'open order')})" for a in busiest)
+    return _result(
+        f"I have no reassignments to suggest{scope}. {rule[:-1]}, and {why}.\n\nBusiest now: {names}."
+        + (" To share the work, add another agent in the same area." if alone else ""),
+        "orders", f"{_plural(len(asked), 'open order')}{scope}",
+    )

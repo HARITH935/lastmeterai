@@ -94,6 +94,9 @@ def _predicted_success_by_weather(summary: dict) -> str:
     return text
 
 
+_LAST = {"week": "the last 7 days", "month": "the last 30 days"}
+
+
 def _weather_scope(ctx: dict) -> str:
     """Which decisions the weather figures cover: "in Adyar over the last 7 days"."""
     days = 30 if ctx.get("period") == "month" else 7
@@ -135,7 +138,7 @@ def _build_context_summary(intent: str, ctx: dict) -> str:
 
     elif intent == "earnings_query":
         m = ctx.get("metrics") or {}
-        period = ctx.get("period", "this period")
+        period = _LAST.get(ctx.get("period"), "all time")
         scope = ctx.get("scope", "team")
         go = m.get("go_count", 0)
         no_go = m.get("no_go_count", 0)
@@ -144,7 +147,7 @@ def _build_context_summary(intent: str, ctx: dict) -> str:
         baseline = round((m.get("baseline_success_rate") or 0) * 100, 1)
         imp = m.get("improvement_pct", 0)
         return (
-            f"This {period} ({scope}): {go} GO deliveries completed,"
+            f"AI savings over {period} ({scope}), which are not earnings: {go} GO and"
             f" {no_go} NO-GO decisions made."
             f" Estimated cost savings: ₹{savings:,.2f}."
             f" AI-assisted success rate: {sr}% vs {baseline}% baseline ({imp:+.1f}%)."
@@ -174,17 +177,6 @@ def _build_context_summary(intent: str, ctx: dict) -> str:
             )
         return result
 
-    elif intent == "reassign_suggestion":
-        wb = ctx.get("workload_by_area") or []
-        if not wb:
-            return "No pending orders found across any area."
-        total = sum(r.get("pending_orders", 0) for r in wb)
-        parts = [f"{r['area']}: {r['pending_orders']}" for r in wb[:5]]
-        return (
-            f"Pending order workload — {total} orders across {len(wb)} areas:"
-            f" {', '.join(parts)}."
-        )
-
     elif intent == "weather_query":
         s = ctx.get("summary") or {}
         rev_lost = s.get("estimated_revenue_lost_to_weather_inr", 0)
@@ -199,34 +191,6 @@ def _build_context_summary(intent: str, ctx: dict) -> str:
                 f" Most recent day ({latest['date']}):"
                 f" {latest['weather_condition']},"
                 f" {round(latest['success_rate'] * 100, 1)}% predicted success."
-            )
-        return text
-
-    elif intent == "agent_performance":
-        summary = ctx.get("summary") or {}
-        agents = ctx.get("agent_performance") or []
-        total = summary.get("total_orders", 0)
-        delivered = summary.get("total_delivered", 0)
-        fail_pct = summary.get("failed_delivery_pct", 0)
-        if not agents:
-            return (
-                f"This period: {total} orders total,"
-                f" {delivered} delivered, {fail_pct}% failure rate."
-            )
-        top = agents[0]
-        bottom = agents[-1] if len(agents) > 1 else None
-        text = (
-            f"Team overview: {total} orders, {delivered} delivered"
-            f" ({fail_pct:.1f}% failed)."
-            f" Top performer: {top['agent_name']}"
-            f" ({round(top['success_rate'] * 100, 1)}% success,"
-            f" {top['order_count']} orders)."
-        )
-        if bottom and bottom["agent_id"] != top["agent_id"]:
-            text += (
-                f" Needs attention: {bottom['agent_name']}"
-                f" ({round(bottom['success_rate'] * 100, 1)}% success,"
-                f" {bottom['order_count']} orders)."
             )
         return text
 
@@ -320,14 +284,12 @@ def _fallback_reply(intent: str, context_data: dict) -> str:
 
     elif intent == "earnings_query":
         m = context_data.get("metrics") or {}
-        period = context_data.get("period", "this period")
+        period = _LAST.get(context_data.get("period"), "all time")
         scope = context_data.get("scope", "team")
         return (
-            f"Earnings summary for {period} ({scope}):"
-            f" {m.get('go_count', 0)} deliveries completed,"
-            f" {m.get('no_go_count', 0)} skipped by the AI."
-            f" Estimated savings from avoided failed deliveries:"
-            f" ₹{m.get('total_savings_inr', 0):,.2f}."
+            f"AI savings over {period} ({scope}): an estimated"
+            f" ₹{m.get('total_savings_inr', 0):,.2f} from avoided failed deliveries,"
+            f" for {m.get('no_go_count', 0)} orders marked NO-GO."
         )
 
     elif intent == "area_risk":
@@ -346,37 +308,8 @@ def _fallback_reply(intent: str, context_data: dict) -> str:
             f" Check the heatmap for all {len(zones)} zones."
         )
 
-    elif intent == "reassign_suggestion":
-        wb = context_data.get("workload_by_area") or []
-        if not wb:
-            return "No pending orders to reassign — all areas are clear."
-        total = sum(r.get("pending_orders", 0) for r in wb)
-        top = wb[0]
-        return (
-            f"{top['area']} has the highest pending load"
-            f" ({top['pending_orders']} orders) out of {total} total"
-            f" across {len(wb)} areas."
-            f" Consider redistributing orders from {top['area']} to lighter zones."
-        )
-
     elif intent == "weather_query":
         return weather_reply(context_data)
-
-    elif intent == "agent_performance":
-        agents = context_data.get("agent_performance") or []
-        summary = context_data.get("summary") or {}
-        if not agents:
-            return (
-                f"Team: {summary.get('total_orders', 0)} orders this period,"
-                f" {summary.get('total_delivered', 0)} delivered."
-            )
-        top = agents[0]
-        return (
-            f"Top performer: {top['agent_name']} —"
-            f" {round(top['success_rate'] * 100, 1)}% success rate"
-            f" across {top['order_count']} orders."
-            f" Team failure rate: {summary.get('failed_delivery_pct', 0):.1f}%."
-        )
 
     elif intent == "postpone_query":
         candidates = context_data.get("no_go_candidates") or []

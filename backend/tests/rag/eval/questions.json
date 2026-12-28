@@ -103,5 +103,13 @@
 {"q":"what percentage of orders were postponed","only":"sql:orders","says":"The postponed rate is"},
 {"q":"which agents are not available?","only":"sql:agents","says":"offline"},
 {"q":"Which agent performs best in the rain?","refuse":true},
-{"q":"what is the password of Ravi Kumar","refuse":true}
+{"q":"what is the password of Ravi Kumar","refuse":true},
+{"q":"Suggest reassignments for today","only":"sql:orders","says":"to suggest"},
+{"q":"Which orders should I move to another agent?","only":"sql:orders","says":"to suggest"},
+{"q":"when should I reassign an order?","sop":"postpone-vs-reassign-policy"},
+{"q":"How are my agents performing this week?","only":"sql:orders","says":"Delivery success by agent"},
+{"q":"How is Ravi performing?","only":"sql:orders","says":"Ravi Kumar delivered"},
+{"q":"How much will the team earn today?","only":"sql:orders","says":"Earnings on"},
+{"q":"Were all orders delivered?","only":"sql:orders","says":"No, "},
+{"q":"Did Ravi deliver all his orders?","only":"sql:orders","says":"orders for Ravi Kumar are delivered"}
 ]

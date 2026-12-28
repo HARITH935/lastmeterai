@@ -24,7 +24,7 @@ to RAG rather than a canned reply).
    fixed SQL queries and a text template. No Gemini call, exact numbers.
    **Records** (`records.py`) — lists and look-ups work the same way: orders
    (by status, GO/NO-GO, risk, urgent, overdue, unassigned, area, agent, customer or date), one
-   order in full, agents, alerts, activity and customer feedback. These answers
+   order in full, agents, alerts, activity, customer feedback, and which orders to reassign. These answers
    are never sent to LangSmith. Gemini sees one only as context for a follow-up
    question, with phone numbers, addresses, emails and links removed.
 4. **Retrieve** (`retrievers.py`, `search.py`) — a named order is answered from
@@ -90,6 +90,8 @@ Order numbers, areas and risk details are sent as they are.
 |---|---|---|
 | Orders, customers, feedback, decisions | all | own area |
 | Agents' location, phone, workload | all | own only |
+| Agents' performance and earnings | all | own only, or by agent within their area |
+| Which orders to reassign | all | none: only a manager can reassign |
 | Activity log | all | own actions, and changes to orders in their area |
 | Alerts | own | own |
 
@@ -139,16 +141,24 @@ short, so a deploy doesn't strictly need this.
 - **The SOP corpus is six documents, ~476 words.** Anything outside those
   topics is correctly refused — coverage is limited by content, not by code.
   Customer-unreachable scenarios, for example, aren't covered anywhere.
-- **`chat_service` routes only the `general` intent to RAG.** Every other
-  intent keeps its existing structured reply.
-- **In `/chat`, counts, rankings and look-ups go to RAG whatever the intent**, except
-  earnings and weather. Only the wording rules in `wording.py`, `analytics.py`, `records.py` and `reasons.py`
+- **`chat_service` routes the `general`, `agent_performance` and `reassign_suggestion` intents to RAG.**
+  The others keep their existing structured reply.
+- **In `/chat`, counts, rankings, look-ups and earnings go to RAG whatever the intent.** Weather, and what
+  the AI saved ("how much did we save?"), keep their own reply. Only the wording rules in `wording.py`, `analytics.py`, `records.py` and `reasons.py`
   decide this, so a question only the planner would catch can still get another intent's reply.
 - **"Today" can mean two days.** Orders are counted by the day they were created, as on the
   dashboard. Questions about what is due, overdue or still to be delivered go by the deadline, in
   Indian time. An order doesn't record when it was delivered or failed (only the activity log does), so
   "delivered today" means created today and delivered since, and "delivered on time" can't be told.
   The answers say so.
+- **"Earnings" are the value of delivered orders**, as on the Earnings page; no pay or commission is saved.
+  They count the agent's own deliveries, by the day the order was created, so an old order delivered
+  today isn't in today's. The answer adds what the orders still open are worth.
+- **"How are my agents performing this week?" starts on Monday.** If nothing has been delivered or
+  failed yet in the days asked about, the answer covers the last 7 days and says so.
+- **Reassignments are only suggested within an area**, because the app refuses any other. Orders without
+  an active agent come first, then pending ones are moved until agents who share an area have about the
+  same number. With one agent per area, as in the sample data, only orders without an agent can be moved.
 - **The app has no "cancelled", "returned" or "lost" status.** Those questions get the failed and
   postponed orders, and the answer says so.
 - **A condition the rules don't know is left out without a word.** "How many paid orders failed?" counts
@@ -174,7 +184,7 @@ python3 -m tests.rag.eval.run_eval --gemini     # what production uses, ~2 min
 python3 -m tests.rag.eval.run_eval --langsmith  # also record as an experiment
 ```
 
-100 questions: policy, history, numbers, statuses, weather, failure reasons, records, follow-ups, typos and
+108 questions: policy, history, numbers, statuses, weather, failure reasons, records, follow-ups, typos and
 unrelated ones that must be refused. It scores whether the right source was reached, not the wording
 of the answer, and uses no generation quota.
 
