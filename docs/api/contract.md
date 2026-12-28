@@ -2183,66 +2183,30 @@ Or omit `category` to mark all categories read.
 ### GET /health
 🔓 Public
 
-**Purpose:** System health check (spec §2.10 #6). Used by hosting platform uptime monitors and the Manager's Settings → API Integrations panel.
+**Purpose:** Tells whether the app is usable. The frontend waits on it while the server wakes up, and a daily Vercel cron job calls it to keep the database from being paused.
+
+Only the database is checked. Gemini and OpenWeatherMap have fallbacks, and checking them on a public endpoint would spend their free quota.
 
 **Request body:** none
 
-**Response 200 (all healthy):**
+**Response 200 (database reachable):**
 ```json
 {
   "status": "ok",
   "timestamp": "2026-06-24T10:45:00Z",
   "checks": {
-    "database": {
-      "status": "ok",
-      "latency_ms": 3
-    },
-    "ml_model": {
-      "status": "ok",
-      "model_name": "gonogo_lr",
-      "model_version": "v1.0",
-      "loaded": true
-    },
-    "gemini_api": {
-      "status": "ok",
-      "reachable": true,
-      "latency_ms": 142
-    },
-    "openweather_api": {
-      "status": "ok",
-      "reachable": true,
-      "latency_ms": 88
-    }
+    "database": { "status": "ok", "latency_ms": 3 }
   }
 }
 ```
 
-**Response 503 (any check failed):**
+**Response 503 (database not reachable):** the reason is in the server log, not the response.
 ```json
 {
   "status": "degraded",
   "timestamp": "2026-06-24T10:45:00Z",
   "checks": {
-    "database": {
-      "status": "ok",
-      "latency_ms": 3
-    },
-    "ml_model": {
-      "status": "error",
-      "model_name": "gonogo_lr",
-      "loaded": false,
-      "error": "Model file not found at ml/models/lr_gonogo_v1.0.pkl"
-    },
-    "gemini_api": {
-      "status": "ok",
-      "reachable": true,
-      "latency_ms": 142
-    },
-    "openweather_api": {
-      "status": "ok",
-      "reachable": true,
-      "latency_ms": 88
-    }
+    "database": { "status": "error" }
   }
 }
 ```

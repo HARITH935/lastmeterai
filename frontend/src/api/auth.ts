@@ -3,6 +3,7 @@
 // To use port 5000, disable AirPlay Receiver in System Settings → General → AirDrop & Handoff.
 const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:5001'
 import { authFetch } from './authFetch'
+import { serverFetch } from './serverFetch'
 
 export interface AuthUser {
   id: number
@@ -50,7 +51,7 @@ export async function loginRequest(
   username: string,
   password: string,
 ): Promise<LoginResponse> {
-  const res = await fetch(`${API_BASE}/api/auth/login`, {
+  const res = await serverFetch(`${API_BASE}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),

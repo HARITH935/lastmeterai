@@ -3,6 +3,7 @@ import { io, type Socket } from 'socket.io-client'
 import { useAuth } from './AuthContext'
 import { useToast } from './ToastContext'
 import { getNotifications } from '../api/notifications'
+import { serverReady } from '../api/serverFetch'
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:5001'
 
@@ -44,10 +45,14 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     const s = io(API_BASE, {
       auth: { token: access_token },
       transports: ['polling', 'websocket'],
-      reconnectionAttempts: 10,
+      autoConnect: false,
+      // Keep trying: waking the server can outlast any fixed number of attempts.
       reconnectionDelay: 2000,
+      reconnectionDelayMax: 30_000,
     })
     setSocket(s)
+    let closed = false
+    void serverReady().then(() => { if (!closed) s.connect() })
 
     s.on('connected', (data: { user_id: number; role: string; room: string }) => {
       console.debug('[Socket] connected — room:', data.room)
@@ -67,6 +72,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     })
 
     return () => {
+      closed = true
       s.disconnect()
       setSocket(null)
     }

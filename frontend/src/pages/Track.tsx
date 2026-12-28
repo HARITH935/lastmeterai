@@ -134,8 +134,12 @@ export function Track() {
   useEffect(() => {
     if (!token) { setState({ status: 'error', message: 'No tracking token provided.' }); return }
     let cancelled = false
+    let loading = false
 
     const load = (initial: boolean) => {
+      // While the server wakes, one request waits; don't queue more behind it.
+      if (loading) return
+      loading = true
       getTracking(token)
         .then(info => { if (!cancelled) setState({ status: 'success', info }) })
         .catch((err: unknown) => {
@@ -145,6 +149,7 @@ export function Track() {
             : 'This tracking link is invalid or expired.'
           if (!cancelled) setState({ status: 'error', message: msg })
         })
+        .finally(() => { loading = false })
     }
 
     load(true)

@@ -2,7 +2,7 @@
 
 **Decides whether a delivery should be attempted at all, before planning how to get there.**
 
-Live site: https://lastmeterai-lq6p.vercel.app (the backend sleeps when idle, so the first load can take up to a minute)
+Live site: https://lastmeterai-lq6p.vercel.app (the backend sleeps when idle, so the first load can take a minute or two; the page says so and then loads by itself)
 
 New to the project? Read this page from top to bottom. It describes what the code does today. Several older documents describe earlier plans; see [Which documents to trust](#which-documents-to-trust).
 
@@ -181,6 +181,18 @@ Weather, traffic, SMS and Gemini all have fallbacks, so the app starts without t
 - The chat tests are run by hand: `cd backend && python3 -m pytest tests/rag -q`. They need `requirements-dev.txt`.
 - Pushing to `main` updates the live site.
 
+## If the live site stops working
+
+The site runs on free plans, so it sleeps and wakes. Try these in order:
+
+1. **"Waking up the server" is showing.** Wait up to five minutes. This is normal after a quiet period.
+2. **"The server isn't answering right now".** Open https://lastmeterai.onrender.com/health in the browser.
+   - `"status": "ok"`: it works again, so reload the site.
+   - `"status": "degraded"`: the database is paused. Sign in to Supabase, open the project and press **Resume project**. The data is kept.
+   - Nothing loads after five minutes: sign in to Render, open the backend service, and choose **Manual Deploy → Restart service**.
+
+To stop the database from pausing, Vercel opens `/health` three times a day (`frontend/api/keep-awake.mjs`). To check that this still works, open https://lastmeterai-lq6p.vercel.app/api/keep-awake; it should show `"ok": true`.
+
 ## Known limits
 
 Know these before presenting the project:
@@ -192,6 +204,7 @@ Know these before presenting the project:
 - **The figures from `/api/models` are placeholders** written by `seed.py`. Use the results in the table above, which come from the trained files.
 - **New-slot suggestions use simple rules,** such as "try again in two days" for bad weather. They do not read a forecast.
 - **The savings figures rest on assumptions,** such as ₹300 per failed delivery. [ASSUMPTIONS.md](ASSUMPTIONS.md) lists them all.
+- **"Today" and "last 7 days" show 0 when no orders have been added recently.** The demo orders keep their original dates.
 - **SMS and WhatsApp messages are simulated** unless Twilio keys are set.
 
 ## Which documents to trust

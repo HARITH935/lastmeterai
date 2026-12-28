@@ -1,3 +1,5 @@
+import { serverFetch, serverUnavailable } from './serverFetch'
+
 const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:5001'
 
 interface AuthCallbacks {
@@ -8,9 +10,14 @@ interface AuthCallbacks {
 // Injected once by AuthProvider during its render — available before any child mounts.
 let _cb: AuthCallbacks | null = null
 
+type RefreshResult =
+  | { status: 'refreshed'; token: string }
+  | { status: 'rejected' }      // the session is over; logout already called
+  | { status: 'unreachable' }   // no verdict on the session, so it is kept
+
 // Deduplicates concurrent 401 retries: if two calls both get 401 simultaneously,
 // only one refresh request is sent; both callers await the same promise.
-let _inflightRefresh: Promise<string | null> | null = null
+let _inflightRefresh: Promise<RefreshResult> | null = null
 
 export function setupAuthFetch(cb: AuthCallbacks): void {
   _cb = cb
@@ -30,35 +37,37 @@ function readRefreshToken(): string | null {
 // Semantic 401s (WRONG_PASSWORD, TOKEN_REVOKED, UNAUTHORIZED) are passed through unchanged.
 const REFRESH_ON = new Set(['TOKEN_EXPIRED', 'TOKEN_INVALID'])
 
-async function attemptRefresh(): Promise<string | null> {
+async function attemptRefresh(): Promise<RefreshResult> {
   if (_inflightRefresh) return _inflightRefresh
 
   const refreshToken = readRefreshToken()
   if (!refreshToken) {
     _cb?.logout()
-    return null
+    return { status: 'rejected' }
   }
 
   _inflightRefresh = (async () => {
     try {
-      const r = await fetch(`${API_BASE}/api/auth/refresh`, {
+      const r = await serverFetch(`${API_BASE}/api/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: refreshToken }),
       })
-      if (!r.ok) {
+      // Only the backend refusing the token ends the session. A server that is
+      // down or busy must not log anyone out.
+      if (r.status === 400 || r.status === 401) {
         _cb?.logout()
-        return null
+        return { status: 'rejected' }
       }
+      if (!r.ok) return { status: 'unreachable' }
       const { access_token, refresh_token } = await r.json() as {
         access_token: string
         refresh_token: string
       }
       _cb?.updateTokens(access_token, refresh_token)
-      return access_token
+      return { status: 'refreshed', token: access_token }
     } catch {
-      _cb?.logout()
-      return null
+      return { status: 'unreachable' }
     } finally {
       _inflightRefresh = null
     }
@@ -77,10 +86,11 @@ async function attemptRefresh(): Promise<string | null> {
  * On any other 401 (WRONG_PASSWORD, TOKEN_REVOKED, etc.): returns the response
  * as-is so the caller can handle the semantic error normally.
  *
- * On refresh failure: calls logout() and returns the original 401 response.
+ * If the refresh token is refused: calls logout() and returns the original 401.
+ * If the server can't be reached to ask: keeps the session and returns a 503.
  */
 export async function authFetch(url: string, init: RequestInit): Promise<Response> {
-  const res = await fetch(url, init)
+  const res = await serverFetch(url, init)
   if (res.status !== 401 || !_cb) return res
 
   // Clone to inspect the error code without consuming the body for the caller.
@@ -94,13 +104,14 @@ export async function authFetch(url: string, init: RequestInit): Promise<Respons
 
   if (!errorCode || !REFRESH_ON.has(errorCode)) return res
 
-  const newToken = await attemptRefresh()
-  if (!newToken) return res  // refresh failed; logout already called
+  const refresh = await attemptRefresh()
+  if (refresh.status === 'rejected') return res
+  if (refresh.status === 'unreachable') return serverUnavailable()
 
   // Retry with the new token replacing the Authorization header.
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string>),
-    Authorization: `Bearer ${newToken}`,
+    Authorization: `Bearer ${refresh.token}`,
   }
-  return fetch(url, { ...init, headers })
+  return serverFetch(url, { ...init, headers })
 }

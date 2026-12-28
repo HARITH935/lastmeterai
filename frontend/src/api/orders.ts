@@ -1,5 +1,6 @@
 const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:5001'
 import { authFetch } from './authFetch'
+import { serverFetch } from './serverFetch'
 
 export interface OrderListItem {
   id: number
@@ -284,14 +285,14 @@ export interface TrackingInfo {
 }
 
 export async function getTracking(token: string): Promise<TrackingInfo> {
-  const res = await fetch(`${API_BASE}/api/track/${encodeURIComponent(token)}`)
+  const res = await serverFetch(`${API_BASE}/api/track/${encodeURIComponent(token)}`)
   const body = await res.json()
   if (!res.ok) throw body
   return body as TrackingInfo
 }
 
 export async function submitRating(token: string, rating: number, comment?: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/track/${encodeURIComponent(token)}/rating`, {
+  const res = await serverFetch(`${API_BASE}/api/track/${encodeURIComponent(token)}/rating`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rating, comment: comment ?? '' }),

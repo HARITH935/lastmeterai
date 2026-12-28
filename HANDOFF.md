@@ -58,6 +58,8 @@ frontend/src/
   Render database described in `render.yaml` is not the one in use.
 - A free Supabase project pauses after about a week without use. Deploys then fail with
   "tenant/user not found"; resume the project in the Supabase dashboard. The data is kept.
+  To prevent this, a Vercel cron job calls `/health` three times a day, which reads the
+  database (`frontend/api/keep-awake.mjs`, scheduled in both `vercel.json` files).
 
 ## Known gaps & priorities for the next developer
 These are the weak points evaluators/judges will press on. Ranked by how
@@ -102,5 +104,6 @@ CI runs them on every push to `main`. The chat tests are separate; see `docs/rag
 ## Deploy
 Push to `main` → Vercel auto-deploys the frontend; Render auto-deploys the backend
 (settings in the Render
-dashboard override `render.yaml`). Backend is on Render's free tier, so it cold-starts (~30–50s)
-after idle.
+dashboard override `render.yaml`). Backend is on Render's free tier, so it cold-starts (usually about
+a minute) after idle. `frontend/src/api/serverFetch.ts` makes requests wait for it, so new
+API calls should use `authFetch` or `serverFetch`, not `fetch`.
