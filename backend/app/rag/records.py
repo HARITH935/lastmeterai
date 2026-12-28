@@ -34,34 +34,38 @@ class Lookup:
     status: str | None = None   # order status
     state: str | None = None    # one of STATES
     by_deadline: bool = False   # dates in the question mean "due", not "placed"
-    weather: str | None = None  # weather.CAUSE: only orders bad weather stopped
+    reasons: tuple[str, ...] = ()  # kinds in reasons.REASONS: only orders stopped for one of them
 
 
 # ── matching a question to a lookup ──────────────────────────────────────────
 
-_NOUN = r"(?:orders?|deliver(?:y|ies)|packages?|parcels?)"
+NOUN = r"(?:orders?|deliver(?:y|ies)|packages?|parcels?)"
 _ADJECTIVE = (
     r"(?:my|our|the|all|any|new|recent|latest|last|current|today'?s|yesterday'?s|urgent|priority|"
     r"overdue|late|open|active|remaining|outstanding|undelivered|unassigned|pending|failed|"
     r"delivered|postponed|in[- ]transit|customer|\d+)"
 )
+# "Due to arrive today" is a deadline; "failed due to traffic" isn't.
+_DUE = r"due(?!\s+to\b(?!\s+(?:be|get|go|arrive|reach)\b))"
 _LIST_RE = re.compile(
-    rf"\b(?:show|list|give|display|find|view|see|get)\b.*\b{_NOUN}\b"
-    rf"|\b(?:which|what|whats|what's|any|my|all)\s+(?:(?:are|is|of)\s+)?(?:{_ADJECTIVE}\s+)*{_NOUN}\b"
-    rf"|\b(?:are there|is there|have)\b.*\b{_NOUN}\b"
-    rf"|^\s*(?:{_ADJECTIVE}\s+)+{_NOUN}\b"
-    rf"|\b{_NOUN}\s+(?:\w+\s+)?(?:left|remaining|pending|overdue|urgent|unassigned|due(?!\s+to\b))\b",
+    rf"\b(?:show|list|give|display|find|view|see|get)\b.*\b{NOUN}\b"
+    rf"|\b(?:which|what|whats|what's|any|my|all)\s+(?:(?:are|is|of)\s+)?(?:{_ADJECTIVE}\s+)*{NOUN}\b"
+    rf"|\b(?:are there|is there|have)\b.*\b{NOUN}\b"
+    rf"|^\s*(?:{_ADJECTIVE}\s+)+{NOUN}\b"
+    rf"|\b{NOUN}\s+(?:\w+\s+)?(?:left|remaining|pending|overdue|urgent|unassigned|{_DUE})\b",
     re.I,
 )
 _ORDER_STATE_RES = {
     "urgent": re.compile(r"\b(urgent|priority)\b", re.I),
-    "overdue": re.compile(rf"\boverdue\b|\blate\s+{_NOUN}|\b(?:past|missed)\s+(?:the\s+|their\s+)?deadlines?\b", re.I),
+    "overdue": re.compile(rf"\boverdue\b|\blate\s+{NOUN}|\b(?:past|missed)\s+(?:the\s+|their\s+)?deadlines?\b", re.I),
     "unassigned": re.compile(r"\bunassigned\b|\b(?:no|without an?)\s+agent\b", re.I),
     "open": re.compile(r"\b(open|active|remaining|outstanding|undelivered)\b|\bleft to deliver\b", re.I),
 }
-_DUE_RE = re.compile(r"\b(due(?!\s+to\b)|deadlines?)\b", re.I)
+_DUE_RE = re.compile(rf"\b({_DUE}|deadlines?)\b", re.I)
 _ADVICE_RE = re.compile(
-    r"\b(?:(?<!due )to (?:postpone|defer|delay|hold|reschedule)|better to|suggest\w*|recommend\w*|(?:un)?safe|risky|at risk)\b", re.I
+    # "The customer asked to reschedule" is what happened, not what to do.
+    r"\b(?:(?<!due )(?<!asked )(?<!wanted )(?<!requested )(?<!had )to (?:postpone|defer|delay|hold|reschedule)|"
+    r"better to|suggest\w*|recommend\w*|(?:un)?safe|risky|at risk)\b", re.I
 )
 
 # About one numbered order: its facts, as opposed to why it was judged GO/NO-GO.
@@ -73,7 +77,8 @@ _EXPLAIN_RE = re.compile(
     r"\b(why|explain|risk|no[- ]?go|go|decisions?|flagged|factors?|similar|like|before)\b", re.I
 )
 
-_PRESENCE_RE = re.compile(r"\b(online|offline|available|on duty|on shift)\b", re.I)
+_PRESENCE_RE = re.compile(r"\b(?:online|offline|(?:un)?available|on duty|on shift)\b", re.I)
+_OFFLINE_RE = re.compile(r"\b(?:offline|unavailable|(?:not|\w+n'?t)\s+(?:\w+\s+)?(?:online|available|on duty|on shift))\b", re.I)
 _WHO_RE = re.compile(r"\b(who|agents?|drivers?|riders?|anyone|how many)\b", re.I)
 _CONTACT_RE = re.compile(r"\b(phone|mobile|contact|call|number)\b", re.I)
 _WHERE_RE = re.compile(r"\b(where|location|located|whereabouts)\b", re.I)
@@ -110,6 +115,8 @@ def _named_state(question: str) -> str | None:
 
 def _specific(question: str, filters: dict) -> Lookup | None:
     """Questions the counting rules would misread, so these are tried first."""
+    from app.rag import reasons
+
     if filters.get("order_number"):
         if _ACTIVITY_RE.search(question) and not re.search(r"\bwhat happened\b", question, re.I):
             return Lookup("activity")
@@ -128,20 +135,21 @@ def _specific(question: str, filters: dict) -> Lookup | None:
 
     presence = _PRESENCE_RE.search(question)
     named_agent = bool(filters.get("agent_ids"))
-    if presence and (named_agent or _WHO_RE.search(question)):
+    # "… failed because the customer was not available" isn't about who is on duty.
+    if presence and (named_agent or _WHO_RE.search(question)) and not reasons.gives_cause(question[:presence.end()]):
         # For one agent, "is Ravi online?" wants the answer yes or no.
-        offline = presence.group(1).lower() == "offline"
+        offline = _OFFLINE_RE.search(question)
         return Lookup("agents", state=None if named_agent else "offline" if offline else "online")
     if named_agent and (_WHERE_RE.search(question) or _CONTACT_RE.search(question)) \
-            and not re.search(rf"\b{_NOUN}\b", question, re.I):
+            and not re.search(rf"\b{NOUN}\b", question, re.I):
         return Lookup("agents")
 
-    wants_contact = _CONTACT_RE.search(question) and not re.search(rf"\b{_NOUN}\b", question, re.I)
+    wants_contact = _CONTACT_RE.search(question) and not re.search(rf"\b{NOUN}\b", question, re.I)
     if filters.get("customer") and (wants_contact or not analytics.counts(question)):
         return Lookup("orders", analytics.named_status(question), _named_state(question))
     state = _named_state(question)
     if state and (_LIST_RE.search(question) or analytics.counts(question)) \
-            and re.search(rf"\b{_NOUN}\b", question, re.I):
+            and re.search(rf"\b{NOUN}\b", question, re.I):
         return Lookup("orders", analytics.named_status(question), state, bool(_DUE_RE.search(question)))
     return None
 
@@ -163,14 +171,14 @@ def _listing(question: str, filters: dict) -> Lookup | None:
 def parse(question: str, filters: dict):
     """The fixed query answering this question — a Lookup, or an analytics.Plan
     for counts and rankings — or None if the database isn't what's asked about."""
-    from app.rag import weather
+    from app.rag import reasons, weather
 
     if weather.asks_for_numbers(question, filters):
         return analytics.Plan("weather", "decisions")
     if asks_for_advice(question) and not filters.get("order_number"):
         return None
     found = _specific(question, filters) or analytics.parse(question, filters) or _listing(question, filters)
-    return weather.narrow(found, question, filters)
+    return reasons.narrow(found, question, filters)
 
 
 # ── answers ──────────────────────────────────────────────────────────────────
@@ -253,7 +261,7 @@ def _orders(lookup: Lookup, filters: dict, user):
 
     from app.models import Order
     from app.models.order import OrderStatus
-    from app.rag import weather
+    from app.rag import reasons
 
     dated = Order.deadline if lookup.by_deadline else Order.created_at
     q = analytics.in_scope(Order.query, filters, user, dated)
@@ -262,7 +270,7 @@ def _orders(lookup: Lookup, filters: dict, user):
         q = q.filter(Order.status == OrderStatus(lookup.status))
     if lookup.state == "urgent":
         q = q.filter(Order.is_urgent.is_(True))
-        if not lookup.status:
+        if not (lookup.status or lookup.reasons):
             q = q.filter(still_open)
     elif lookup.state == "overdue":
         q = q.filter(still_open, Order.deadline < datetime.now(timezone.utc))
@@ -270,21 +278,20 @@ def _orders(lookup: Lookup, filters: dict, user):
         q = q.filter(Order.agent_id.is_(None))
     elif lookup.state == "open":
         q = q.filter(still_open)
-    if lookup.weather:
+    if lookup.reasons:
         q = q.filter(
-            Order.status.in_([OrderStatus.FAILED, OrderStatus.POSTPONED]),
-            Order.failure_reason.in_(weather.saved_reasons()),
+            Order.status.in_([OrderStatus(s) for s in reasons.STOPPED]),
+            Order.failure_reason.in_(reasons.saved_as(lookup.reasons)),
         )
 
     total = q.count()
-    if lookup.weather and not total:
+    if lookup.reasons and not total and not lookup.state:
         # "None" alone would hide the orders stopped for other reasons.
-        return analytics.answer(analytics.Plan("count", "orders", lookup.status, weather=lookup.weather), filters, user)
-    kind = " ".join(_words(w) for w in (lookup.state, lookup.status) if w)
-    if lookup.weather and not kind:
-        kind = "failed or postponed"
+        return analytics.answer(analytics.Plan("count", "orders", lookup.status, reasons=lookup.reasons), filters, user)
+    status = lookup.status or (" or ".join(reasons.STOPPED) if lookup.reasons else None)
+    kind = " ".join(_words(w) for w in (lookup.state, status) if w)
     what = f"{total} {kind + ' ' if kind else ''}order{'' if total == 1 else 's'}"
-    scope = (" because of bad weather" if lookup.weather else "") + analytics.scope_text(filters, user)
+    scope = (f" {reasons.because(lookup.reasons)}" if lookup.reasons else "") + analytics.scope_text(filters, user)
     if lookup.by_deadline:
         scope = f" due{scope}"
     if not total:
@@ -306,8 +313,8 @@ def _orders(lookup: Lookup, filters: dict, user):
         lines.append(f"- {o.order_number}: {', '.join(bits)}")
         if filters.get("customer"):
             lines.append(f"  Phone: {o.customer_phone or 'not recorded'}\n  Address: {o.customer_address}")
-    note = "" if lookup.state != "urgent" or lookup.status else "\nOnly orders still to be delivered are counted."
-    if lookup.weather and filters.get("date_from"):
+    note = "" if lookup.state != "urgent" or status else "\nOnly orders still to be delivered are counted."
+    if lookup.reasons and filters.get("date_from"):
         note = "\nOrders are dated by when they were created."
     return _result(
         _heading(total, f"{what}{scope}") + "\n" + "\n".join(lines) + "\n" + note, "orders", f"{what}{scope}"

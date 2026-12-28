@@ -17,7 +17,7 @@ MAX_TURNS = 4
 MAX_CHARS = 500
 
 _FOLLOW_UP_RE = re.compile(
-    r"^\s*(?:and|but|also|ok(?:ay)?|what about|how about|same|then|why(?:\s+(?:not|so))?\s*\??$)\b"
+    r"^\s*(?:and|but|also|ok(?:ay)?|what about|how about|same|then|because|due to|why(?:\s+(?:not|so))?\s*\??$)\b"
     r"|^\s*why\s*\?*\s*$"
     r"|\b(?:it|its|that|those|them|they|this one|the same|that one)\b",
     re.IGNORECASE,

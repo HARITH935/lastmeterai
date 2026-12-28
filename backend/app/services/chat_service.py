@@ -159,7 +159,7 @@ _CONTEXT_FETCHERS = {
 # ── Main handler ───────────────────────────────────────────────────────────────
 
 # These read from sources the numbers queries don't have, unless the question is
-# about orders or decisions in some weather.
+# about orders or decisions in some weather, or stopped for some reason.
 _KEEPS_OWN_REPLY = (ChatIntent.EARNINGS_QUERY, ChatIntent.WEATHER_QUERY)
 
 
@@ -204,7 +204,7 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
         reply           : str    — Gemini-generated reply, or intent fallback template if Gemini unavailable
         model_loaded    : bool   — whether the intent classifier was available
     """
-    from app.rag import weather
+    from app.rag import reasons, weather
     from app.rag.router import extract_filters
     from app.rag.service import database_query
 
@@ -237,10 +237,14 @@ def handle_chat_message(user, message_text: str, session_id: str | None = None) 
             # The wording decided this, so the classifier's score isn't about it.
             effective_intent, confidence, threshold_applied = ChatIntent.WEATHER_QUERY, 0.0, False
     elif (plan := database_query(message_text, filters, user)[0]) is not None and (
-        plan.weather or effective_intent not in _KEEPS_OWN_REPLY
+        reasons.covered(plan) or effective_intent not in _KEEPS_OWN_REPLY
     ):
         effective_intent = ChatIntent.GENERAL
-    elif effective_intent == ChatIntent.WEATHER_QUERY and weather.asks_for_rule(message_text):
+    elif effective_intent == ChatIntent.WEATHER_QUERY and (
+        weather.asks_for_rule(message_text)
+        # "How bad is the traffic?", which the classifier takes for weather.
+        or (reasons.named(message_text) and not weather.mentioned(message_text))
+    ):
         effective_intent = ChatIntent.GENERAL
 
     # 2. Persist user message

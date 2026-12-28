@@ -1,9 +1,10 @@
 """
 LangSmith tracing, with personal details masked before anything is sent.
 
-Record answers (records.py) are withheld altogether rather than masked: alerts,
-comments and activity are free text, and no pattern can be trusted to find every
-personal detail in them.
+Record answers (records.py), and any that quote typed failure reasons, are
+withheld altogether rather than masked: alerts, comments, activity and reasons
+are free text, and no pattern can be trusted to find every personal detail in
+them.
 
 Always wrap the pipeline in trace_context(), including when tracing is off:
 LangChain otherwise reads LANGSMITH_TRACING from the environment by itself and
@@ -16,6 +17,7 @@ import logging
 import re
 import time
 
+from app.rag.analytics import quotes_reasons
 from app.rag.service import RECORDS_ROUTE
 
 log = logging.getLogger(__name__)
@@ -68,7 +70,7 @@ def redact(value):
         value = mask_contacts(value)
         return _names_re.sub("[name]", value) if _names_re else value
     if isinstance(value, dict):
-        if value.get("route") == RECORDS_ROUTE and value.get("answer"):
+        if value.get("answer") and (value.get("route") == RECORDS_ROUTE or quotes_reasons(value.get("plan"))):
             value = {**value, "answer": _WITHHELD}
         if value.get("role") == "assistant":  # an earlier answer, perhaps a record
             value = {**value, "text": _WITHHELD}

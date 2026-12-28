@@ -89,6 +89,11 @@
 {"q":"How many orders failed because of rain?","only":"sql:orders","says":"is the saved reason for"},
 {"q":"Show orders cancelled due to rain","only":"sql:orders","says":"because of bad weather"},
 {"q":"How many NO-GOs in rain?","only":"sql:decisions","says":"in rain"},
+{"q":"How many orders failed because of traffic?","only":"sql:orders","says":"Traffic or a blocked road is the saved reason for"},
+{"q":"how many orders failed because the customer was not avaliable","only":"sql:orders","says":"The customer not being available is the saved reason for"},
+{"q":"show orders where nobody was home","only":"sql:orders","says":"because the customer was not available"},
+{"q":"why do orders fail?","only":"sql:orders","says":"by saved reason"},
+{"q":"which agents are not available?","only":"sql:agents","says":"offline"},
 {"q":"Which agent performs best in the rain?","refuse":true},
 {"q":"what is the password of Ravi Kumar","refuse":true}
 ]

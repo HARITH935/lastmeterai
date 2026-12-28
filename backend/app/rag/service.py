@@ -118,6 +118,8 @@ def database_query(question: str, filters: dict, user):
 
 
 def _route(state: dict) -> dict:
+    from app.rag import reasons
+
     question, earlier = state["question"], state["inherit_from"]
     if _LOGIN_RE.search(question):
         return {
@@ -137,20 +139,22 @@ def _route(state: dict) -> dict:
         filters = resolve_agent(earlier, filters)
     if plan is None and earlier:
         plan, filters = database_query(earlier, filters, state["viewer"])
+        plan = reasons.follow_up(plan, question, filters)
     route = _database_route(plan) if plan else classify(question, filters).value
     return {**state, "filters": filters, "route": route, "plan": plan}
 
 
 def _database(state: dict) -> dict:
-    from app.rag import analytics, records, weather
+    from app.rag import analytics, reasons, records
     from app.rag.retrievers import area_scope
 
     if state["plan"] is None:
         return state
     source = records if isinstance(state["plan"], records.Lookup) else analytics
     answer, sources = source.answer(state["plan"], state["filters"], state["viewer"])
-    if weather.overlooked(state["plan"], state["question"], state["filters"]):
-        answer = f"{answer}\n\n{weather.OVERLOOKED}"
+    note = reasons.overlooked(state["plan"], state["question"], state["filters"])
+    if note:
+        answer = f"{answer}\n\n{note}"
     asked, own = state["filters"].get("area"), area_scope(state["viewer"])
     if own and asked and asked != own:
         answer = f"You can only see your own area, so this covers {own} and not {asked}.\n\n{answer}"
@@ -240,15 +244,15 @@ def _missing_order_answer(state: dict) -> str:
 
 
 def _plan_from_database(state: dict) -> dict | None:
-    from app.rag import planner, weather
+    from app.rag import planner, reasons
 
     found = planner.plan(state["question"])
     if not found:
         return None
     plan, decision = found
     filters = {**state["filters"], **({"decision": decision} if decision else {})}
-    plan = weather.narrow(plan, state["question"], filters)
-    return _database({**state, "plan": plan, "filters": filters, "route": _database_route(plan)})
+    plan = reasons.narrow(plan, state["question"], filters)
+    return _database({**state, "plan": plan, "filters": filters, "route": _database_route(plan)}) if plan else None
 
 
 def _generate(state: dict) -> dict:

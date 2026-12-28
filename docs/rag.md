@@ -78,7 +78,8 @@ that rely on them say they may be incomplete.
 `LANGSMITH_TRACING=true` plus `LANGSMITH_API_KEY`, and `LANGSMITH_ENDPOINT` if
 the account isn't in the default US region (a 403 is the symptom). Agent and customer names,
 usernames, emails, phone numbers and links are masked first (`tracing.py`), and
-record answers and earlier answers in the conversation are withheld entirely.
+record answers, answers that quote the reasons people typed, and earlier answers in
+the conversation are withheld entirely.
 Order numbers, areas and risk details are sent as they are.
 
 ## Who sees what
@@ -139,16 +140,19 @@ short, so a deploy doesn't strictly need this.
 - **`chat_service` routes only the `general` intent to RAG.** Every other
   intent keeps its existing structured reply.
 - **In `/chat`, counts, rankings and look-ups go to RAG whatever the intent**, except
-  earnings and weather. Only the wording rules in `analytics.py` and `records.py` decide this, so
-  a question only the planner would catch can still get another intent's reply.
+  earnings and weather. Only the wording rules in `analytics.py`, `records.py` and `reasons.py`
+  decide this, so a question only the planner would catch can still get another intent's reply.
 - **How weather affects success or revenue** is recognised by the wording rules in `weather.py`, in
   both chats and whatever the classifier scored. The figures average the AI's predictions over the
   last 7 or 30 days. An agent gets their own area only.
-- **Counting or listing by weather uses what is saved:** for orders, the reason typed when one failed
-  or was postponed, matched by word; for decisions, the weather when the AI decided. The weather
-  during a delivery isn't saved, so "which agent performs best in the rain?" is answered with
-  "I can't tell". `weather.narrow()` applies this to every fixed query, and an answer that still
-  leaves the weather out says so. Other reasons ("because of traffic") are not applied yet.
+- **Why an order failed or was postponed is only known from the reason typed at the time.**
+  `reasons.py` matches it by word to five kinds: weather, traffic, customer not available, refused
+  or cancelled, and address. A question that names one is held to it, in both chats. "Why do orders
+  fail?", or a reason of no known kind, lists every reason saved. A wording it doesn't know is left
+  out of the counts, so a count of 0 also shows the reasons that were saved.
+- **The weather and traffic during a delivery aren't saved**, so "which agent performs best in the
+  rain?" is answered with "I can't tell". Questions about decisions use the weather when the AI
+  decided. An answer that still leaves out weather or a reason the question named says so.
 
 ## Evaluation
 
@@ -159,8 +163,8 @@ python3 -m tests.rag.eval.run_eval --gemini     # what production uses, ~2 min
 python3 -m tests.rag.eval.run_eval --langsmith  # also record as an experiment
 ```
 
-87 questions: policy, history, numbers, weather, records, follow-ups, typos and unrelated ones that
-must be refused. It scores whether the right source was reached, not the wording
+92 questions: policy, history, numbers, weather, failure reasons, records, follow-ups, typos and
+unrelated ones that must be refused. It scores whether the right source was reached, not the wording
 of the answer, and uses no generation quota.
 
 ## Tests

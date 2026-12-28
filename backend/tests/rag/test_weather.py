@@ -171,22 +171,22 @@ def _parse(question):
 
 @pytest.mark.parametrize("question, expected", [
     # orders the weather stopped, by the reason saved on them
-    ("How many orders failed because of rain?", Plan("count", "orders", "failed", weather="cause")),
-    ("how many orders were postponed due to rain", Plan("count", "orders", "postponed", weather="cause")),
-    ("how many orders were not delivered due to rain", Plan("count", "orders", weather="cause")),
-    ("rain la how many order cancel", Plan("count", "orders", weather="cause")),
-    ("What percentage of orders failed due to rain?", Plan("count", "orders", "failed", weather="cause")),
-    ("Which area is most affected by rain?", Plan("count", "orders", group="area", weather="cause")),
-    ("which agent has the most failed orders because of rain", Plan("count", "orders", "failed", "agent", weather="cause")),
-    ("Show orders cancelled due to rain", Lookup("orders", weather="cause")),
-    ("Which orders are affected by rain?", Lookup("orders", weather="cause")),
-    ("orders delayed by rain", Lookup("orders", weather="cause")),
-    ("Do I have any orders postponed because of rain?", Lookup("orders", "postponed", weather="cause")),
+    ("How many orders failed because of rain?", Plan("count", "orders", "failed", reasons=("weather",))),
+    ("how many orders were postponed due to rain", Plan("count", "orders", "postponed", reasons=("weather",))),
+    ("how many orders were not delivered due to rain", Plan("count", "orders", reasons=("weather",))),
+    ("rain la how many order cancel", Plan("count", "orders", reasons=("weather",))),
+    ("What percentage of orders failed due to rain?", Plan("count", "orders", "failed", reasons=("weather",))),
+    ("Which area is most affected by rain?", Plan("count", "orders", group="area", reasons=("weather",))),
+    ("which agent has the most failed orders because of rain", Plan("count", "orders", "failed", "agent", reasons=("weather",))),
+    ("Show orders cancelled due to rain", Lookup("orders", reasons=("weather",))),
+    ("Which orders are affected by rain?", Lookup("orders", reasons=("weather",))),
+    ("orders delayed by rain", Lookup("orders", reasons=("weather",))),
+    ("Do I have any orders postponed because of rain?", Lookup("orders", "postponed", reasons=("weather",))),
     # decisions, by the weather when they were made
     ("how many NO-GOs in heavy rain", Plan("count", "decisions", weather="heavy_rain")),
     ("NO-GO rate in rain", Plan("rate", "decisions", weather="rain")),
     ("how many GO decisions on clear days", Plan("count", "decisions", weather="clear")),
-    ("How many NO-GOs were caused by rain?", Plan("factors", "decisions", weather="cause")),
+    ("How many NO-GOs were caused by rain?", Plan("factors", "decisions", reasons=("weather",))),
     # the weather during a delivery isn't saved
     ("Which agent performs best in the rain?", Plan("unrecorded", "orders", weather="rain")),
     ("how many orders were delivered in the rain?", Plan("unrecorded", "orders", weather="rain")),
@@ -200,16 +200,24 @@ def _parse(question):
     # nothing to do with weather
     ("show orders for Raina", Lookup("orders")),
     ("show failed orders", Lookup("orders", "failed")),
-    ("which orders failed due to delay", Lookup("orders", "failed")),
 ])
 def test_what_a_question_about_orders_is_held_to(question, expected):
     assert _parse(question) == expected
 
 
-@pytest.mark.parametrize("question", ["orders postponed due to rain yesterday", "show failed orders due to traffic yesterday"])
-def test_due_to_is_not_a_deadline(question):
-    assert _parse(question).by_deadline is False
-    assert _parse("which orders are due yesterday").by_deadline is True
+@pytest.mark.parametrize("question, by_deadline", [
+    ("orders postponed due to rain yesterday", False),
+    ("show failed orders due to traffic yesterday", False),
+    ("which orders are due today", True),
+    ("which orders are due to arrive today", True),  # once read as "because of"
+    ("which orders are due to be delivered today", True),
+])
+def test_what_due_to_means(question, by_deadline):
+    assert _parse(question).by_deadline is by_deadline
+
+
+def test_an_order_due_to_be_delivered_is_not_a_delivered_one():
+    assert _parse("which orders are due to be delivered today") == Lookup("orders", by_deadline=True)
 
 
 @pytest.fixture()
@@ -287,7 +295,7 @@ def test_a_ranking_in_the_rain_is_not_made_up(chat, app):
     reply = chat("Which agent performs best in the rain?")
     with app.app_context():
         agents = [u.name for u in User.query.all() if not u.is_manager]
-    assert reply["reply"] == weather.UNRECORDED and reply["context_data"]["rag_sources"] == []
+    assert "doesn't save what the weather was" in reply["reply"] and reply["context_data"]["rag_sources"] == []
     assert not [name for name in agents if name in reply["reply"]]
 
 
@@ -311,7 +319,7 @@ def test_an_answer_that_leaves_the_weather_out_says_so(app, manager_user):
     with app.app_context():
         aside = answer_query(manager_user, "It's raining, how many orders are pending?")["answer"]
         plain = answer_query(manager_user, "how many orders are pending?")["answer"]
-    assert aside == f"{plain}\n\n{weather.OVERLOOKED}"
+    assert aside == f"{plain}\n\nThis doesn't take the weather into account."
 
 
 def test_a_query_picked_by_gemini_is_held_to_the_weather_too(app, manager_user, monkeypatch):

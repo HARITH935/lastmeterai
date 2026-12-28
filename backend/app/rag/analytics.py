@@ -29,7 +29,7 @@ _GROUPS = {
 _DECISION_RE = re.compile(r"\b(no[-\s]?gos?|decisions?|flagged|risk|GOs?)\b", re.I)
 _ORDER_RE = re.compile(r"\b(orders?|deliver(?:y|ies|ed)|packages?)\b", re.I)
 _STATUS_RES = {
-    "delivered": re.compile(r"\b(delivered|success(?:ful)?)\b", re.I),
+    "delivered": re.compile(r"(?<!\bdue to be )\b(delivered|success(?:ful)?)\b", re.I),
     "failed": re.compile(r"\b(failed|failures?)\b", re.I),
     "postponed": re.compile(r"\bpostponed\b", re.I),
     "in_transit": re.compile(r"\bin[-\s]transit\b", re.I),
@@ -43,6 +43,21 @@ _POLICY_RE = re.compile(
     re.I,
 )
 _LOOKUP_RE = re.compile(r"\b(similar|why)\b", re.I)
+# Asks for a rule or for what to do, which the SOPs answer.
+_RULE_RE = re.compile(
+    r"\b(?:rules?|poli?c(?:y|ies)|sops?|procedures?|process|steps?|guidelines?|thresholds?|approv\w*|allow(?:ed)?|permitted)\b", re.I
+)
+_ACTION_RE = re.compile(
+    r"\b(?:what (?:to|(?:do|must) (?:i|we|you)) do|what happens|(?:now what|what (?:now|next))|"
+    r"how (?:do|can|to) (?:i|we|you|handle|deal)(?! do))\b"
+    r"|\b(?:deferr?|reassign)\w*", re.I
+)
+# A delivery that didn't happen, however it's put: "cancelled" and "delayed"
+# aren't statuses here.
+_FAILURE_RE = re.compile(
+    r"\b(?:fail\w*|postpon\w*|cancel\w*|delay\w*|reschedul\w*|undelivered|"
+    r"(?:not|never|\w+n'?t)\s+(?:(?:be|been|get|being)\s+)?delivered)\b", re.I
+)
 _RATING_RE = re.compile(r"\b(ratings?|rated|stars?)\b", re.I)
 
 # "Who is the best agent?", "which agents need to improve?" — a ranking with no
@@ -86,7 +101,15 @@ class Plan:
     status: str | None = None   # order status, when subject is orders
     group: str | None = None    # one of GROUPS
     ascending: bool = False
-    weather: str | None = None  # weather it is held to: weather.CAUSE or one of weather.KINDS
+    weather: str | None = None  # one of weather.KINDS: the weather when the AI decided
+    reasons: tuple[str, ...] = ()  # kinds in reasons.REASONS, or reasons.UNKNOWN
+
+
+def quotes_reasons(plan) -> bool:
+    """Whether an answer repeats failure reasons as people typed them."""
+    return isinstance(plan, Plan) and plan.subject == "orders" and (
+        plan.metric == "performance" or plan.group == "failure_reason" or bool(plan.reasons)
+    )
 
 
 def is_policy_question(query: str) -> bool:
@@ -95,6 +118,18 @@ def is_policy_question(query: str) -> bool:
 
 def mentions_decisions(query: str) -> bool:
     return bool(_DECISION_RE.search(query))
+
+
+def mentions_failure(query: str) -> bool:
+    return bool(_FAILURE_RE.search(query))
+
+
+def names_rule(query: str) -> bool:
+    return bool(_RULE_RE.search(query))
+
+
+def asks_what_to_do(query: str) -> bool:
+    return names_rule(query) or bool(_ACTION_RE.search(query))
 
 
 def counts(query: str) -> bool:
@@ -287,12 +322,12 @@ def _measure(plan: Plan, rows: list, is_hit) -> tuple[float, str]:
 
 
 def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
-    from app.rag import weather
+    from app.rag import reasons, weather
 
     if plan.metric == "weather":
         return weather.answer(filters, user)
     if plan.metric == "unrecorded":
-        return weather.UNRECORDED, []
+        return reasons.unrecorded(plan), []
     scope = scope_text(filters, user)
 
     if plan.subject == "decisions":
@@ -302,7 +337,7 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
             wanted = "NO-GO"
         label = f"{wanted} order" if wanted else "order"
         basis = "Counts each order once, by its latest decision in the period."
-        if plan.weather in weather.KINDS:
+        if plan.weather:
             words, categories = weather.KINDS[plan.weather]
             rows = [r for r in rows if _weather_at(r) in categories]
             scope = f" in {words}{scope}"
@@ -310,6 +345,8 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
         is_hit = (lambda r: r.decision.value == wanted) if wanted else (lambda r: True)
         noun = f"{_plural(len(rows), 'order')} with a decision"
     else:
+        if plan.group == "failure_reason" and plan.metric == "rate":
+            plan = replace(plan, metric="count")  # each reason's share is shown with its count
         rows = _order_rows(filters, user)
         basis = "Orders are dated by when they were created."
         if plan.metric == "rate":
@@ -319,12 +356,14 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
         if plan.metric == "avg_rating":
             rows = [r for r in rows if r.rating is not None]
         if plan.group == "failure_reason":
-            rows = [r for r in rows if r.status.value == "failed"]
-            plan = replace(plan, status="failed")
+            stopped = [plan.status] if plan.status in reasons.STOPPED else reasons.STOPPED
+            rows = [r for r in rows if r.status.value in stopped]
+            plan = replace(plan, status=" or ".join(stopped))
         if plan.group == "customer":
             basis += " Customers are matched by name."
         label = f"{plan.status.replace('_', ' ')} order" if plan.status else "order"
-        is_hit = (lambda r: r.status.value == plan.status) if plan.status else (lambda r: True)
+        # "failed or postponed" holds both statuses, and no status is part of another.
+        is_hit = (lambda r: r.status.value in plan.status) if plan.status else (lambda r: True)
         noun = _plural(len(rows), "order")
 
     sources = [{"citation": f"sql:{plan.subject}", "description": f"Live database — {noun}{scope}"}]
@@ -332,12 +371,14 @@ def answer(plan: Plan, filters: dict, user) -> tuple[str, list[dict]]:
     if not rows:
         return f"There are no matching records{scope}. {tag}", sources
 
-    if plan.subject == "orders" and plan.weather:
-        text = _stopped_by_weather(plan, rows, scope)
+    if plan.group == "failure_reason" and plan.metric == "count":
+        text = _all_reasons(plan, rows, scope)
+    elif plan.subject == "orders" and plan.reasons:
+        text = _for_reasons(plan, rows, scope)
     elif plan.metric == "performance":
         text = _performance(plan, rows, scope)
     elif plan.metric == "factors":
-        text = _factors(rows, is_hit, label, scope)
+        text = _factors(rows, is_hit, label, scope, reasons.factors(plan.reasons))
     elif plan.group:
         text = _grouped(plan, rows, is_hit, label, scope)
     elif plan.metric == "payment_total":
@@ -394,26 +435,65 @@ def _weather_at(row) -> str:
     return _weather_category(row.weather_snapshot)
 
 
-def _stopped_by_weather(plan: Plan, rows: list, scope: str) -> str:
-    """Orders whose saved reason for failing or being postponed is the weather.
+def _for_reasons(plan: Plan, rows: list, scope: str) -> str:
+    """Orders by the kind of reason saved when they failed or were postponed.
     Both are always counted: asking only what failed because of rain would hide
     every order that was postponed for it instead."""
-    from app.rag import weather
+    from app.rag import reasons
 
-    statuses = ["postponed", "failed"] if plan.status == "postponed" else ["failed", "postponed"]
-    stopped = {s: [r for r in rows if r.status.value == s] for s in statuses}
-    because = {s: [r for r in stopped[s] if weather.is_reason(r.failure_reason)] for s in statuses}
-    asked = [r for s in statuses if plan.status in (None, s) for r in because[s]]
+    statuses = sorted(reasons.STOPPED, key=lambda s: s != plan.status)
+    stopped = [r for r in rows if r.status.value in statuses]
+    if not stopped:
+        return f"No orders failed or were postponed{scope}."
+    found = [r for r in stopped if reasons.kinds_saved(r.failure_reason) & set(plan.reasons)]
+    asked = [r for r in found if plan.status in (None, r.status.value)]
     if plan.group and asked:
         return _grouped(plan, asked, lambda r: True, f"{plan.status or 'failed or postponed'} order",
-                        f" because of bad weather{scope}")
+                        f" {reasons.because(plan.reasons)}{scope}")
 
-    def share(status: str) -> str:
-        hits, total = len(because[status]), len(stopped[status])
-        percent = f" ({hits / total:.0%})" if total else ""
-        return f"{hits} of {_plural(total, f'{status} order')}{percent}"
+    def shares(kind: str) -> str:
+        parts = []
+        for status in statuses:
+            of = [r for r in stopped if r.status.value == status]
+            hits = sum(kind in reasons.kinds_saved(r.failure_reason) for r in of)
+            parts.append(f"{hits} of {_plural(len(of), f'{status} order')}" + (f" ({hits / len(of):.0%})" if of else ""))
+        return " and ".join(parts)
 
-    return f"Bad weather, such as rain, is the saved reason for {' and '.join(map(share, statuses))}{scope}."
+    if len(plan.reasons) == 1:
+        kind, = plan.reasons
+        text = f"{reasons.REASONS[kind].name} is the saved reason for {shares(kind)}{scope}."
+    else:
+        lines = [f"- {reasons.REASONS[kind].name.rstrip(',')}: {shares(kind)}" for kind in plan.reasons]
+        text = f"Saved reasons for orders that failed or were postponed{scope}:\n" + "\n".join(lines) + "\n"
+    if not found:
+        # A bare zero leaves the asker guessing, and could be a wording not known here.
+        text += f" The reasons saved were: {_top_reasons(stopped)}."
+    elif plan.metric == "payment_total":
+        text += f" Those orders are worth ₹{sum(r.payment_amount for r in found):,.0f} in total."
+    return text
+
+
+def _reasons_by_count(rows: list) -> list[tuple[str, int]]:
+    tally = defaultdict(int)
+    for r in rows:
+        tally[r.failure_reason or "no reason recorded"] += 1
+    return sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def _top_reasons(rows: list) -> str:
+    ranked = _reasons_by_count(rows)
+    more = f"; and {len(ranked) - 3} more" if len(ranked) > 3 else ""
+    return "; ".join(f"{reason} ({n})" for reason, n in ranked[:3]) + more
+
+
+def _all_reasons(plan: Plan, rows: list, scope: str) -> str:
+    from app.rag import reasons
+
+    ranked = _reasons_by_count(rows)
+    note = f" (first {_MAX_ROWS} of {len(ranked)})" if len(ranked) > _MAX_ROWS else ""
+    lines = "\n".join(f"- {reason}: {n} ({n / len(rows):.0%})" for reason, n in ranked[:_MAX_ROWS])
+    lead = "I don't recognise that reason, so here is every reason saved.\n\n" if plan.reasons == reasons.UNKNOWN else ""
+    return f"{lead}{_plural(len(rows), f'{plan.status} order')}{scope}, by saved reason{note}:\n{lines}\n"
 
 
 def _performance(plan: Plan, rows: list, scope: str) -> str:
@@ -444,12 +524,8 @@ def _performance(plan: Plan, rows: list, scope: str) -> str:
         lines.append(f"- Lowest, {low:.0%}: {names_at(low)}")
 
     if low < 1:
-        reasons = defaultdict(int)
-        for name in by_rate[low]:
-            for r in groups[name]:
-                if r.status.value == "failed":
-                    reasons[r.failure_reason or "no reason recorded"] += 1
-        top = sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
+        failed = [r for name in by_rate[low] for r in groups[name] if r.status.value == "failed"]
+        top = _reasons_by_count(failed)[:3]
         lines.append("- Why the lowest group's deliveries failed: " + ", ".join(f"{r} ({n})" for r, n in top))
 
     if min(len(g) for g in groups.values()) < _SMALL_SAMPLE:
@@ -460,8 +536,9 @@ def _performance(plan: Plan, rows: list, scope: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _factors(rows: list, is_hit, label: str, scope: str) -> str:
-    """How often each factor was the single biggest push toward NO-GO."""
+def _factors(rows: list, is_hit, label: str, scope: str, asked: tuple[str, ...]) -> str:
+    """How often each factor was the single biggest push toward NO-GO. Those
+    asked about are shown even if they never were."""
     hits = [r for r in rows if is_hit(r)]
     tally = defaultdict(int)
     for r in hits:
@@ -472,5 +549,6 @@ def _factors(rows: list, is_hit, label: str, scope: str) -> str:
     if not tally:
         return f"There are no {label}s{scope} to explain."
     ranked = sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    ranked += [(name, tally[name]) for name in asked if name not in dict(ranked)]
     lines = "\n".join(f"- {name}: {n}" for name, n in ranked)
     return f"Biggest factor pushing toward NO-GO, across {_plural(len(hits), label)}{scope}:\n{lines}\n"
