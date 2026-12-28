@@ -284,7 +284,22 @@ def test_work_is_evened_out_within_an_area(ask, agent_user):
     _carry_out(answer)
     has = [Order.query.filter(Order.agent_id == i, Order.status.in_(OPEN)).count() for i in (agent_user.id, colleague.id)]
     assert abs(has[0] - has[1]) <= 1
-    assert "about the same number" in ask("Suggest reassignments in Adyar")
+    assert "In Adyar, agents already have about the same number" in ask("Suggest reassignments in Adyar")
+
+
+def test_the_reason_nothing_can_move_is_the_real_one(ask):
+    """Regression: with one shared area, it said agents had about the same number whatever the reason was."""
+    everywhere = Order.query.filter(Order.status.in_(OPEN)).with_entities(Order.area).distinct().count()
+    answer = ask("Suggest reassignments for today")
+    assert "every area with open orders has only one." in answer and "In Adyar" not in answer
+
+    _colleague()
+    Order.query.filter(Order.area == "Adyar", Order.status.in_(OPEN)).update({"status": OrderStatus.IN_TRANSIT})
+    db.session.commit()
+    answer = ask("Suggest reassignments for today")
+    assert f"{everywhere - 1} of the {everywhere} areas with open orders have only one." in answer
+    assert "In Adyar, the orders that could have moved are already on their way." in answer
+    assert "about the same number" not in answer and not _moves(answer)
 
 
 def test_orders_of_an_agent_who_left_are_given_to_someone(ask, agent_user):

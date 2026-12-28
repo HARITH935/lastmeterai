@@ -519,6 +519,13 @@ def _feedback(lookup: Lookup, filters: dict, user):
     return _result(lead + "\n" + "\n".join(lines) + "\n", "orders", f"{total} ratings")
 
 
+def _few(areas: set[str]) -> str:
+    named, more = sorted(areas)[:3], len(areas) - 3
+    if more > 0:
+        return f"{', '.join(named)} and {_plural(more, 'more area')}"
+    return " and ".join(filter(None, (", ".join(named[:-1]), named[-1])))
+
+
 def _reassign(lookup: Lookup, filters: dict, user):
     """Orders worth moving now. The app only lets an order go to an active agent
     in its own area, so nothing else is ever suggested."""
@@ -574,13 +581,24 @@ def _reassign(lookup: Lookup, filters: dict, user):
         return _result(f"There are no open orders{scope} to reassign.", "orders", f"0 open orders{scope}")
 
     areas = {o.area for o in asked}
-    alone = all(len(team[area]) == 1 for area in areas)
-    where = f"{next(iter(areas))} has" if len(areas) == 1 else "every area with open orders has"
-    why = f"{where} only one" if alone else "agents who share an area already have about the same number of open orders"
+    alone = {area for area in areas if len(team[area]) == 1}
+    # Someone still has too many, so all of theirs must be on their way.
+    moving = {o.area for o in asked if load[o.agent_id] - min(load[a.id] for a in team[o.area]) >= 2}
+    why = [rule]
+    if alone:
+        where = (
+            f"{next(iter(areas))} has" if len(areas) == 1 else "every area with open orders has" if alone == areas
+            else f"{len(alone)} of the {len(areas)} areas with open orders {'has' if len(alone) == 1 else 'have'}"
+        )
+        why = [f"{rule[:-1]}, and {where} only one."]
+    if even := areas - alone - moving:
+        why.append(f"In {_few(even)}, agents already have about the same number of open orders.")
+    if moving:
+        why.append(f"In {_few(moving)}, the orders that could have moved are already on their way.")
     busiest = sorted((a for area in areas for a in team[area] if load[a.id]), key=lambda a: (-load[a.id], a.name))[:3]
     names = ", ".join(f"{a.name} ({a.area}, {_plural(load[a.id], 'open order')})" for a in busiest)
     return _result(
-        f"I have no reassignments to suggest{scope}. {rule[:-1]}, and {why}.\n\nBusiest now: {names}."
-        + (" To share the work, add another agent in the same area." if alone else ""),
+        f"I have no reassignments to suggest{scope}. {' '.join(why)}\n\nBusiest now: {names}."
+        + (" Where an area has only one agent, adding another would let them share the work." if alone else ""),
         "orders", f"{_plural(len(asked), 'open order')}{scope}",
     )
