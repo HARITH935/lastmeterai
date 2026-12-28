@@ -14,7 +14,7 @@ for transparency rather than silently corrected.
 
 ## Where the data comes from
 
-`ml/data/generate_dataset.py` (467 lines) produces `synthetic_orders.csv`
+`ml/data/generate_dataset.py` produces `synthetic_orders.csv`
 (5,000 rows, seed 42) and `synthetic_orders_val.csv` (1,000 rows, seed 123).
 `ml/data/verify_dataset.py` runs a **statistical self-check** on the output
 (KS tests, Mann-Whitney, t-tests) — both scripts are runnable:
@@ -40,15 +40,15 @@ way (hand-written or another process) that isn't reproducible from this repo.
 
 This is a genuinely well-reasoned simulation, not naive random sampling:
 
-- **Area risk is geography-grounded, not uniform.** Each of the 5 areas gets
+- **Area risk is geography-grounded, not uniform.** Each of the 20 areas gets
   its own weather (`Beta(α,β)`) and traffic distribution parameters, with
   documented real-world reasoning: Velachery and Adyar sit in flood-prone low
   Chennai basins (Buckingham Canal / Adyar River watershed, both hit in the
   2015 and 2023 floods) → highest weather risk. Anna Nagar sits on higher
   ground (~14m elevation) → lowest. T Nagar is a dense commercial hub → highest
   baseline traffic. This produces a **real, statistically verified** spread:
-  Velachery's NO-GO rate is 46.7% vs. Anna Nagar's 11.6% — confirmed
-  significant by Mann-Whitney U test (p = 1.78×10⁻²³) in `verify_dataset.py`.
+  Velachery's NO-GO rate is 47.2% vs. Anna Nagar's 12.0% — confirmed
+  significant by Mann-Whitney U test (p = 1.31×10⁻³²) in `verify_dataset.py`.
 - **Categorical proportions are deliberately weighted, not uniform**: package
   size 40/40/20 (small/medium/large), time window 40/35/25
   (morning/afternoon/evening), residence 58/42 (apartment/independent) — code
@@ -68,12 +68,12 @@ This is a genuinely well-reasoned simulation, not naive random sampling:
 - **Train/val consistency is formally checked, not assumed**: `verify_dataset.py`
   runs a Kolmogorov-Smirnov test per feature confirming the val set's
   distribution matches train (all 7 features pass, p > 0.001), and confirms
-  GO-rate is within 5pp between the two splits (73.1% vs 74.4%).
+  GO-rate is within 5pp between the two splits (71.7% vs 73.5%).
 
 ## What's genuinely a limitation (even in a well-built generator)
 
 - **Order *volume* per area is uniform** — `area = rng.choice(AREAS)` samples
-  each of the 5 areas with equal probability (~1,000 rows each). The *risk
+  each of the 20 areas with equal probability (~250 rows each). The *risk
   characteristics* per area are realistically differentiated (see above), but
   the *count* of orders isn't — real order volume almost certainly skews by
   area (a commercial hub plausibly generates more delivery volume than a
@@ -160,7 +160,8 @@ doesn't exist yet. When/if real delivery outcome data becomes available
 3. Feed real (weather, traffic, order) feature vectors through the trained
    `gonogo_lr`/`gonogo_rf` models and compare predicted vs. actual outcomes —
    report accuracy/precision/recall delta from the synthetic-validation
-   numbers already stored in `model_metadata` (queryable via `GET /api/models`).
+   numbers logged in `ml/mlruns/` (92.8% accuracy for `gonogo_lr`). The figures in
+   `model_metadata` (`GET /api/models`) are placeholders from `seed.py`.
 4. Rebuild `chat_intents.csv` and `failure_reasons.csv` from real (anonymized)
    chat/failure logs once enough volume exists — there's no generator to
    re-tune for these, they'd need to be rebuilt from scratch.

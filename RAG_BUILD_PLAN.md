@@ -1,4 +1,6 @@
-# Advanced RAG — Build Plan
+# Advanced RAG — Build Plan (October 2026)
+
+> **Replaced by [docs/rag.md](docs/rag.md), which describes the current chat.** Kept for history. Since this plan, embeddings moved from a local model to the Gemini API, and the local reranker is off by default.
 
 Locked-in decisions:
 - Embeddings: local `sentence-transformers` (free, no API key)

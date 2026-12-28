@@ -1,6 +1,8 @@
-# LastMeter AI — Project Specification
+# LastMeter AI — Original Project Specification (July 2026)
 
-> This file is the single source of truth for building this project. Fill in the `[ASK: ...]` blanks below, then this becomes the reference document for all development work (e.g. for Claude Code or any developer picking this up).
+> **This is the original plan, kept for history. It does not describe the current app.** Start with [README.md](README.md).
+>
+> The main changes since: PostgreSQL on Supabase instead of SQLite for the live site, Mapbox instead of Leaflet, 20 areas and agents instead of 5, 120 demo orders instead of 30, a new visual design, and a chat built on document search (RAG). Docker and Swagger were planned but not built.
 
 ---
 

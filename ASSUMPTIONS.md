@@ -98,9 +98,9 @@ anyway since they define the fallback's behavior:
 
 🔴 Hand-authored weights (a plausible logistic regression, not fit to any
 dataset) — explicitly a placeholder, exists so the API has a sane response
-shape in dev/CI. Not a claim about real feature importance; see the *real*
-trained model's coefficients via `GET /api/models/production` for actual
-learned weights.
+shape in dev/CI. Not a claim about real feature importance. For the learned
+weights, read `coef_` from `ml/models/lr_gonogo_v1.0.pkl` (features in alphabetical
+order). `GET /api/models/production` returns placeholder figures from `seed.py`.
 
 ---
 

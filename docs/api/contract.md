@@ -11,8 +11,8 @@
 ### Base URL
 | Environment | Base URL |
 |---|---|
-| Development | `http://localhost:5000` |
-| Production  | `https://lastmeter-ai-backend.onrender.com` |
+| Development | `http://localhost:5001` |
+| Production  | `https://lastmeterai.onrender.com` |
 
 All endpoints are prefixed `/api/` except `/health`.
 
