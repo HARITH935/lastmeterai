@@ -167,10 +167,22 @@ export async function getOrder(accessToken: string, orderId: number): Promise<Or
   return body as OrderDetail
 }
 
+export type AgentStatus = 'delivered' | 'failed' | 'postponed'
+
+// What an agent may change an order to. Mirrors backend _AGENT_TRANSITIONS.
+export const AGENT_TRANSITIONS: Record<OrderListItem['status'], AgentStatus[]> = {
+  pending:    ['postponed'],
+  in_transit: ['delivered', 'failed', 'postponed'],
+  postponed:  [],
+  delivered:  [],
+  failed:     [],
+}
+
+// "failed" and "postponed" need a failure_reason; "delivered" must not have one.
 export async function updateOrderStatus(
   accessToken: string,
   orderId: number,
-  payload: { status: 'delivered' | 'failed' | 'postponed'; failure_reason?: string | null },
+  payload: { status: AgentStatus; failure_reason?: string | null },
 ): Promise<UpdateStatusResponse> {
   const res = await authFetch(`${API_BASE}/api/orders/${orderId}/status`, {
     method: 'PATCH',

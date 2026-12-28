@@ -2,8 +2,8 @@ import { Fragment, useEffect, useState, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import {
-  getAllOrders, getAgentOrders, updateOrderStatus, bulkCreateOrders, createOrder,
-  type OrderListItem, type OrderListResponse, type BulkCreateResponse,
+  getAllOrders, getAgentOrders, updateOrderStatus, bulkCreateOrders, createOrder, AGENT_TRANSITIONS,
+  type AgentStatus, type OrderListItem, type OrderListResponse, type BulkCreateResponse,
 } from '../api/orders'
 import { VALID_AREAS as AREAS } from '../api/analytics'
 import styles from './Orders.module.css'
@@ -51,15 +51,6 @@ const RISK_PILL: Record<string, string> = {
   low:    styles.pillLow,
   medium: styles.pillMedium,
   high:   styles.pillHigh,
-}
-
-// Mirrors backend _AGENT_TRANSITIONS
-const AGENT_TRANSITIONS: Record<string, ('delivered' | 'failed' | 'postponed')[]> = {
-  pending:    ['postponed'],
-  in_transit: ['delivered', 'failed', 'postponed'],
-  postponed:  [],
-  delivered:  [],
-  failed:     [],
 }
 
 // ── Shared helpers ─────────────────────────────────────────────────────────────
@@ -983,7 +974,7 @@ function AgentOrders({ accessToken }: { accessToken: string }) {
 
   // Per-order action panel state
   const [actionId,      setActionId]      = useState<number | null>(null)
-  const [actionStatus,  setActionStatus]  = useState<'delivered' | 'failed' | 'postponed' | ''>('')
+  const [actionStatus,  setActionStatus]  = useState<AgentStatus | ''>('')
   const [failureReason, setFailureReason] = useState('')
   const [submitting,    setSubmitting]    = useState(false)
   const [actionError,   setActionError]   = useState<string | null>(null)
@@ -1098,7 +1089,7 @@ function AgentOrders({ accessToken }: { accessToken: string }) {
         ) : (
           <div className={styles.agentList}>
             {orders.map(order => {
-              const transitions = AGENT_TRANSITIONS[order.status] ?? []
+              const transitions = AGENT_TRANSITIONS[order.status]
               const isExpanded  = actionId === order.id
               const needsReason = actionStatus === 'failed' || actionStatus === 'postponed'
 

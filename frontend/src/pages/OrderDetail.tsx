@@ -3,8 +3,8 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import {
   getOrder, updateOrderStatus, getReassignSuggestions, reassignOrder, getOrderEta,
-  notifyCustomer,
-  type OrderDetail, type ReassignSuggestion, type OrderEta, type NotifyResponse,
+  notifyCustomer, AGENT_TRANSITIONS,
+  type AgentStatus, type OrderDetail, type ReassignSuggestion, type OrderEta, type NotifyResponse,
 } from '../api/orders'
 import styles from './OrderDetail.module.css'
 
@@ -81,7 +81,7 @@ function ShapBar({ factor, contribution }: { factor: string; contribution: numbe
 
 // ── Status update form (agent view) ───────────────────────────────────────────
 
-const STATUS_CHIP_SEL: Record<string, string> = {
+const STATUS_CHIP_SEL: Record<AgentStatus, string> = {
   delivered: styles.statusChipSelDelivered,
   failed:    styles.statusChipSelFailed,
   postponed: styles.statusChipSelPostponed,
@@ -89,24 +89,27 @@ const STATUS_CHIP_SEL: Record<string, string> = {
 
 function StatusUpdateForm({
   orderId,
+  choices,
   accessToken,
   onUpdated,
 }: {
   orderId: number
+  choices: AgentStatus[]
   accessToken: string
   onUpdated: () => void
 }) {
-  const [status, setStatus]   = useState<'delivered' | 'failed' | 'postponed'>('delivered')
+  const [status, setStatus]   = useState<AgentStatus>(choices[0])
   const [reason, setReason]   = useState('')
   const [saving, setSaving]   = useState(false)
   const [error, setError]     = useState<string | null>(null)
   const [success, setSuccess] = useState(false)
+  const needsReason = status !== 'delivered'
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (saving) return
-    if (status === 'failed' && !reason.trim()) {
-      setError('Failure reason is required.')
+    if (needsReason && !reason.trim()) {
+      setError('A reason is required for this status.')
       return
     }
     setSaving(true)
@@ -114,7 +117,7 @@ function StatusUpdateForm({
     try {
       await updateOrderStatus(accessToken, orderId, {
         status,
-        failure_reason: status === 'failed' ? reason.trim() : null,
+        failure_reason: needsReason ? reason.trim() : null,
       })
       setSuccess(true)
       setTimeout(onUpdated, 800)
@@ -132,23 +135,24 @@ function StatusUpdateForm({
   return (
     <form onSubmit={handleSubmit}>
       <div className={styles.statusChips}>
-        {(['delivered', 'failed', 'postponed'] as const).map(s => (
+        {choices.map(s => (
           <button
             key={s}
             type="button"
             onClick={() => { setStatus(s); setError(null) }}
             className={`${styles.statusChip} ${status === s ? STATUS_CHIP_SEL[s] : ''}`}
           >
-            {s.replace('_', ' ')}
+            {s}
           </button>
         ))}
       </div>
 
-      {status === 'failed' && (
+      {needsReason && (
         <textarea
           value={reason}
           onChange={e => { setReason(e.target.value); setError(null) }}
-          placeholder="Describe why delivery failed…"
+          aria-label="Reason"
+          placeholder={status === 'failed' ? 'Why did this delivery fail?' : 'Why is this being postponed?'}
           rows={2}
           className={styles.reasonBox}
         />
@@ -629,10 +633,15 @@ export function OrderDetail() {
         )}
 
         {/* Status update (agent only, active orders) */}
-        {isAgent && (order.status === 'pending' || order.status === 'in_transit') && (
+        {isAgent && AGENT_TRANSITIONS[order.status].length > 0 && (
           <div className={styles.card}>
             <p className={styles.cardLabel} style={{ marginBottom: 12 }}>Update Status</p>
-            <StatusUpdateForm orderId={order.id} accessToken={access_token!} onUpdated={load} />
+            <StatusUpdateForm
+              orderId={order.id}
+              choices={AGENT_TRANSITIONS[order.status]}
+              accessToken={access_token!}
+              onUpdated={load}
+            />
           </div>
         )}
 
